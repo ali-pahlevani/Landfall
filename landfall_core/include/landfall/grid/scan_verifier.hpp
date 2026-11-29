@@ -125,9 +125,15 @@ public:
   /// With a pool, the search runs on its threads (results don't depend on it).
   ScanAlternative bestAlternative(
     const ProjectedScan & scan, const Pose2 & pose, ThreadPool * pool = nullptr) const;
+  /// Where in the whole map the scan fits best (LiDAR first, plan §15): bestAlternative's search
+  /// with no place left out. Not checked: verify() the pose before using it.
+  ScanAlternative bestPlace(const ProjectedScan & scan, ThreadPool * pool = nullptr) const;
   const ScanCheckParams & params() const { return params_; }
 
 private:
+  /// The search of bestAlternative and bestPlace; `excluded`: the place left out, if any.
+  ScanAlternative search(
+    const ProjectedScan & scan, const Pose2 * excluded, ThreadPool * pool) const;
   std::string failure(const ScanScore & score) const;
   double closeness(const ScanScore & score) const;
 

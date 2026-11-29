@@ -452,6 +452,29 @@ TEST_F(RelocalizerNodeTest, LocalizesPublishesAndDryRuns)
   EXPECT_EQ(h.poses.size(), 1U);
 }
 
+TEST_F(RelocalizerNodeTest, LidarFirstSaysWhereThePoseCameFrom)
+{
+  // lidar_first.mode standalone (plan §15): each frame's scan is searched over the map first. On
+  // the recording vision finds the place as well, at the scan's best place, and the result says so;
+  // the scan's place is among the hypotheses, without keyframes.
+  auto with_lidar_first = options(*db_path_);
+  with_lidar_first.append_parameter_override("lidar_first.mode", "standalone");
+  Harness h(with_lidar_first);
+  h.up();
+  const Result result = h.call(2, true, 4);
+  ASSERT_EQ(result.status, Result::SUCCESS) << result.message;
+  EXPECT_NE(result.message.find("LiDAR scan"), std::string::npos) << result.message;
+  expectNearTruth(result.pose, 0.25, 5.0);
+  const auto scan_place = std::find_if(
+    result.hypotheses.begin(), result.hypotheses.end(),
+    [](const landfall_msgs::msg::Hypothesis & hypothesis) {
+      return hypothesis.keyframe_ids.empty();
+    });
+  ASSERT_NE(scan_place, result.hypotheses.end());
+  EXPECT_EQ(scan_place->stage_reached, landfall_msgs::msg::Hypothesis::STAGE_SCAN_PASSED);
+  EXPECT_EQ(scan_place->num_inliers, 0U);
+}
+
 TEST_F(RelocalizerNodeTest, NotReadyWithoutDatabase)
 {
   Harness h(options(dir_->file("missing.landfall.db")));
@@ -959,6 +982,28 @@ TEST_F(RelocalizerNodeTest, KidnapWatchdogChecksAtOnceWhenTheScanStopsFitting)
   expectNearTruth(h.poses.front(), 0.25, 5.0);
 }
 
+TEST(ConfirmedCheckResult, IsTheWatchdogsRelocalizationWhicheverCheckItWas)
+{
+  // The last of two agreeing checks can be the extrinsics monitor's: the pose the watchdog
+  // publishes from it is the watchdog's relocalization all the same, on ~/status too.
+  Result check;
+  check.status = Result::SUCCESS;
+  check.trigger = "monitor";
+  check.message =
+    "localized at (1.71, 6.91, 175.9 deg) from 3 frames; vision, at the place the LiDAR scan fits "
+    "best (dry run, not published)";
+  const Result r = landfall::ros::confirmedCheckResult(check);
+  EXPECT_EQ(r.trigger, "watchdog");
+  EXPECT_TRUE(r.published);
+  EXPECT_EQ(r.status, Result::SUCCESS);
+  EXPECT_EQ(
+    r.message,
+    "localized at (1.71, 6.91, 175.9 deg) from 3 frames; vision, at the place the LiDAR scan fits "
+    "best; the kidnap watchdog's check, confirmed by the one before it");
+  check.trigger = "watchdog";
+  EXPECT_EQ(landfall::ros::confirmedCheckResult(check).trigger, "watchdog");
+}
+
 TEST_F(RelocalizerNodeTest, ValidatesParameters)
 {
   auto node = std::make_shared<RelocalizerNode>(options(*db_path_));
@@ -975,6 +1020,9 @@ TEST_F(RelocalizerNodeTest, ValidatesParameters)
   EXPECT_FALSE(node->set_parameter(rclcpp::Parameter("query.early_stop_frames", 11)).successful);
   EXPECT_FALSE(
     node->set_parameter(rclcpp::Parameter("query.early_stop_closeness", 1.5)).successful);
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("lidar_first.mode", "confirm")).successful);
+  EXPECT_FALSE(node->set_parameter(rclcpp::Parameter("lidar_first.mode", "on")).successful);
+  EXPECT_FALSE(node->set_parameter(rclcpp::Parameter("lidar_first.alone_margin", 1.5)).successful);
   // Structural parameters are read-only.
   EXPECT_FALSE(node->set_parameter(rclcpp::Parameter("database_path", "/tmp/x.db")).successful);
   EXPECT_EQ(node->shutdown().id(), State::PRIMARY_STATE_FINALIZED);
@@ -984,6 +1032,13 @@ TEST_F(RelocalizerNodeTest, ValidatesParameters)
   auto invalid = std::make_shared<RelocalizerNode>(bad);
   EXPECT_EQ(invalid->configure().id(), State::PRIMARY_STATE_UNCONFIGURED);
   EXPECT_EQ(invalid->shutdown().id(), State::PRIMARY_STATE_FINALIZED);
+
+  // lidar_first.mode is read with each request, and checked at configure too.
+  rclcpp::NodeOptions unknown_mode = options(*db_path_);
+  unknown_mode.append_parameter_override("lidar_first.mode", "sometimes");
+  auto refused = std::make_shared<RelocalizerNode>(unknown_mode);
+  EXPECT_EQ(refused->configure().id(), State::PRIMARY_STATE_UNCONFIGURED);
+  EXPECT_EQ(refused->shutdown().id(), State::PRIMARY_STATE_FINALIZED);
 
   rclcpp::NodeOptions out_of_range = options(*db_path_);
   out_of_range.append_parameter_override("query.top_k", 0);

@@ -82,6 +82,9 @@ double toRad(double degrees) { return degrees * M_PI / 180.0; }
 // build flags its keyframes with the same test (kAmbiguityNats in map_builder.cpp).
 constexpr double kTwinNats = 1.0;
 
+// The place the scan proposes to vision (LiDAR first): the keyframes nearest its camera pose.
+constexpr std::size_t kLidarPlaceKeyframes = 10;
+
 }  // namespace
 
 std::optional<ScanCheckMode> parseScanCheckMode(const std::string & name)
@@ -96,6 +99,33 @@ std::optional<ScanCheckMode> parseScanCheckMode(const std::string & name)
     return ScanCheckMode::kDisabled;
   }
   return std::nullopt;
+}
+
+std::optional<LidarFirstMode> parseLidarFirstMode(const std::string & name)
+{
+  if (name == "disabled") {
+    return LidarFirstMode::kDisabled;
+  }
+  if (name == "confirm") {
+    return LidarFirstMode::kConfirm;
+  }
+  if (name == "standalone") {
+    return LidarFirstMode::kStandalone;
+  }
+  return std::nullopt;
+}
+
+const char * toString(LidarFirstMode mode)
+{
+  switch (mode) {
+    case LidarFirstMode::kDisabled:
+      return "disabled";
+    case LidarFirstMode::kConfirm:
+      return "confirm";
+    case LidarFirstMode::kStandalone:
+      return "standalone";
+  }
+  return "disabled";
 }
 
 Localizer::Localizer(std::shared_ptr<const LocalizationMap> map, const LocalizerParams & params)
@@ -155,6 +185,27 @@ std::vector<Localizer::Place> Localizer::groupPlaces(
     places[it->second].keyframe_ids.push_back(retrieved[i].id);
   }
   return places;
+}
+
+Localizer::Place Localizer::placeNear(const Pose3 & T_map_cam) const
+{
+  const double min_cos = std::cos(toRad(params_.place_max_angle_deg));
+  const Vec3 center = T_map_cam.translation();
+  const Vec3 axis = T_map_cam.linear().col(2);
+  std::vector<std::pair<double, int64_t>> near;  // distance (1 m per radian of angle), id
+  for (const MapKeyframe & k : map_->keyframes()) {
+    const double distance = (k.T_map_cam.translation() - center).norm();
+    const double cos_angle = std::clamp(k.T_map_cam.linear().col(2).dot(axis), -1.0, 1.0);
+    if (distance <= params_.place_max_distance && cos_angle >= min_cos) {
+      near.emplace_back(distance + std::acos(cos_angle), k.id);
+    }
+  }
+  std::sort(near.begin(), near.end());
+  Place place;
+  for (std::size_t i = 0; i < near.size() && i < kLidarPlaceKeyframes; ++i) {
+    place.keyframe_ids.push_back(near[i].second);
+  }
+  return place;
 }
 
 Hypothesis Localizer::solvePlace(
@@ -422,6 +473,54 @@ void findScanTwin(
   }
 }
 
+void Localizer::standOnScan(const ProjectedScan & scan, FrameResult & result)
+{
+  LidarResult & lidar = result.lidar;
+  ScanUniqueness & u = lidar.uniqueness;
+  u.measured = true;
+  const ScanAlternative alternative = verifier_->bestAlternative(scan, lidar.pose, &pool_);
+  if (alternative.found) {
+    u.alternative_gap = scanFit(lidar.check.score) - scanFit(alternative.score);
+  }
+  // Within 1 m, the window the build matches its keyframes' scans in (ScanMatchParams): along a
+  // corridor the scan fits a stretch of it alike.
+  u.twin_checked = true;
+  const ScanMatchParams window;
+  const ScanMatch match = matchScan(map_->field(), scan.endpoints, lidar.pose, window);
+  findScanTwin(match, lidar.pose, window, u);
+  u.unique = u.alternative_gap >= params_.lidar_alone_margin && !u.twin;
+  std::ostringstream reason;
+  if (u.twin) {
+    reason << "the scan alone: it fits a place " << u.twin_distance << " m away almost as well";
+  } else if (!u.unique) {
+    reason << "the scan alone: it fits another place only " << u.alternative_gap
+           << " worse (lidar_first.alone_margin " << params_.lidar_alone_margin << ")";
+    // Another frame's scan, from elsewhere, may tell the place apart.
+    result.closeness =
+      std::max(result.closeness, closenessAtLeast(u.alternative_gap, params_.lidar_alone_margin));
+  } else if (
+    params_.sanity.require_free_space &&
+    map_->field().classify(match.pose.x, match.pose.y) != LikelihoodField::Cell::kFree) {
+    reason << "the scan alone: its pose is not on a known free cell";
+  }
+  lidar.rejection = reason.str();
+  if (!lidar.rejection.empty()) {
+    return;
+  }
+  lidar.accepted = true;
+  result.pose = match.pose;
+  // The match's covariance (the scan's geometry and the fit's spread over its window) plus the
+  // map's own error.
+  const double map_std_yaw = toRad(params_.map_std_yaw_deg);
+  result.covariance = match.covariance;
+  result.covariance.diagonal() += Vec3(
+    params_.map_std_xy * params_.map_std_xy, params_.map_std_xy * params_.map_std_xy,
+    map_std_yaw * map_std_yaw);
+  result.pose_source = PoseSource::kLidar;
+  result.closeness = 1.0;
+  result.deepest_stage = std::max(result.deepest_stage, Stage::kScanPassed);
+}
+
 FrameResult Localizer::localize(const QueryFrame & frame)
 {
   Stopwatch watch;
@@ -444,7 +543,7 @@ FrameResult Localizer::localize(const QueryFrame & frame)
   const GlobalDescriptor global =
     map_->globalDescriptor().compute(frame.image.empty() ? gray : frame.image, &features);
   result.retrieved = map_->retrievalIndex().search(global, params_.top_k);
-  const std::vector<Place> places = groupPlaces(result.retrieved);
+  std::vector<Place> places = groupPlaces(result.retrieved);
   result.timings.retrieval_s = watch.lap();
 
   // The scan check applies when required, or when optional and a scan came with the image.
@@ -456,6 +555,52 @@ FrameResult Localizer::localize(const QueryFrame & frame)
   }
   result.scan_checked = check_scan;
   const Stage valid_stage = check_scan ? Stage::kScanPassed : Stage::kSanityPassed;
+
+  // LiDAR first (plan §15): the scan searched over the whole map before vision. Its best place, if
+  // the scan check passes there, is a place for vision too: retrieval may have missed it.
+  const bool lidar_first =
+    params_.lidar_first != LidarFirstMode::kDisabled && projected.has_value();
+  if (lidar_first) {
+    LidarResult & lidar = result.lidar;
+    bool search = true;
+    if (frame.localization) {
+      // A background check (the kidnap watchdog's, the extrinsics monitor's): where the scan fits
+      // the localization's pose, nothing calls for the search, most of a frame's CPU time.
+      if (verifier_->verify(*projected, frame.localization->pose).passed) {
+        search = false;
+        lidar.skipped = "the scan fits the localization's pose";
+      }
+    }
+    if (search && static_cast<int>(projected->endpoints.size()) >= params_.scan.min_valid_beams) {
+      lidar.searched = true;
+      const ScanAlternative best = verifier_->bestPlace(*projected, &pool_);
+      if (best.found) {
+        lidar.found = true;
+        lidar.check = verifier_->verify(*projected, best.pose);
+        lidar.pose = lidar.check.best_pose;
+      }
+      if (lidar.found && lidar.check.passed) {
+        Place near = placeNear(toPose3(lidar.pose) * frame.T_base_cam);
+        for (const Place & retrieved : places) {
+          std::size_t shared = 0;
+          for (const int64_t id : near.keyframe_ids) {
+            shared += std::count(retrieved.keyframe_ids.begin(), retrieved.keyframe_ids.end(), id);
+          }
+          if (!near.keyframe_ids.empty() && 2 * shared >= near.keyframe_ids.size()) {
+            lidar.place_retrieved = true;
+            break;
+          }
+        }
+        if (!near.keyframe_ids.empty() && !lidar.place_retrieved) {
+          lidar.place_keyframes = static_cast<int>(near.keyframe_ids.size());
+          places.push_back(std::move(near));
+        }
+      }
+    } else if (search) {
+      lidar.skipped = "only " + std::to_string(projected->endpoints.size()) + " valid beams";
+    }
+    result.timings.lidar_s = watch.lap();
+  }
 
   std::vector<Hypothesis> hypotheses(places.size());
   pool_.parallelFor(places.size(), [&](std::size_t i) {
@@ -581,6 +726,25 @@ FrameResult Localizer::localize(const QueryFrame & frame)
   for (const Hypothesis & h : result.hypotheses) {
     result.closeness = std::max(result.closeness, h.closeness);
   }
+  if (lidar_first && result.lidar.found && result.lidar.check.passed) {
+    if (result.pose) {
+      result.lidar.agrees =
+        translationDistance(*result.pose, result.lidar.pose) <= params_.clustering.radius &&
+        rotationDistance(*result.pose, result.lidar.pose) <= toRad(params_.clustering.angle_deg);
+    } else if (result.ambiguity.ambiguous) {
+      // The scan never overrules vision.
+      result.lidar.rejection = "the LiDAR scan's best place: vision found the frame ambiguous";
+    } else if (params_.lidar_first == LidarFirstMode::kStandalone) {
+      standOnScan(*projected, result);
+    }
+  } else if (
+    lidar_first && params_.lidar_first == LidarFirstMode::kStandalone && result.lidar.found &&
+    !result.pose) {
+    // The scan's best place failed the scan check: as near as that check came.
+    result.lidar.rejection =
+      "the scan alone: its best place fails the scan check (" + result.lidar.check.reason + ")";
+    result.closeness = std::max(result.closeness, result.lidar.check.closeness);
+  }
   result.timings.solve_s = watch.lap();
   result.timings.total_s = total.lap();
   return result;
@@ -591,11 +755,25 @@ ScoreSummary summarizeScores(const std::vector<FrameResult> & frames)
   ScoreSummary s;
   for (const FrameResult & f : frames) {
     s.ambiguity_ratio = std::max(s.ambiguity_ratio, f.ambiguity.score_ratio);
-    if (f.uniqueness.measured) {
+    const bool from_scan = f.pose && f.pose_source == PoseSource::kLidar;
+    const ScanUniqueness & uniqueness = from_scan ? f.lidar.uniqueness : f.uniqueness;
+    if (uniqueness.measured) {
       s.scan_alternative_gap = s.alternative_gap_measured
-                                 ? std::min(s.scan_alternative_gap, f.uniqueness.alternative_gap)
-                                 : f.uniqueness.alternative_gap;
+                                 ? std::min(s.scan_alternative_gap, uniqueness.alternative_gap)
+                                 : uniqueness.alternative_gap;
       s.alternative_gap_measured = true;
+    }
+    if (from_scan) {
+      // The scan alone: no inliers.
+      s.any = true;
+      s.num_inliers = 0;
+      s.inlier_ratio = 0.0;
+      s.inlier_coverage = 0.0;
+      const ScanScore & scan = f.lidar.check.score;
+      s.scan_hit_ratio = s.scan ? std::min(s.scan_hit_ratio, scan.hit_ratio) : scan.hit_ratio;
+      s.scan_violation_ratio = std::max(s.scan_violation_ratio, scan.violation_ratio);
+      s.scan = true;
+      continue;
     }
     const Hypothesis * h = nullptr;
     if (f.best >= 0) {

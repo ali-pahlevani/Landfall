@@ -234,6 +234,86 @@ window, as vision's pose can be anywhere near it), `--sweep MIN_HIT MAX_VIOLATIO
 thresholds would accept, and `--alternatives` measures how much better the scan fits elsewhere, at
 the true poses and at the symmetric poses that pass.
 
+## LiDAR first
+
+By default vision proposes and the LiDAR verifies. `lidar_first.mode` (1.1, `docs/PLAN.md` §15)
+turns that around: before vision, each frame's scan is searched over the whole map at every
+heading, the same search as *Where else the scan fits* with no place left out. Where the scan check
+passes at the place it fits best:
+
+- `confirm`: the keyframes that looked from that place (cameras within 2 m and 45°, the nearest 10)
+  become one more place for vision, as if retrieval had found them. A pose found there is vision's,
+  with every check above, and its result says *vision, at the place the LiDAR scan fits best*.
+  A place retrieval missed no longer costs the request.
+- `standalone`: the same, and when vision gives no pose at all, the scan's place stands alone if
+  every other place (beyond 1 m or 30°) fits at least `lidar_first.alone_margin` (0.10) worse, no
+  place within 1 m fits almost as well (the twin test of *What the scan tells apart*) and the base
+  stands on a known free cell. Its covariance is the scan match's (the beams' geometry, and the
+  fit's spread over 1 m) plus the map's own error. The frame then counts like any other: the
+  request still needs `consistency.num_frames` frames that agree with each other and with
+  odometry. The result says *from the LiDAR scan alone*, with no inliers in its scores.
+- `disabled` (the default): 1.0's order, no search.
+
+The scan never overrules vision: a frame vision found ambiguous stays ambiguous, and where the scan
+fits several places alike (aisles that look the same, a corridor, a hall alike turned about its
+centre) only vision can decide, as in 1.0. In `standalone` a robot finds its pose from where it
+stands even where the recording never looked, as long as the scan tells the place apart. (The
+database is still needed: it holds the occupancy map the scan is matched to. The mode names aren't
+"on" and "off": ROS parameter files read those as booleans.)
+
+The margin comes from recordings with ground truth (`evaluate_scan_check --lidar-first`, every
+scan's best place over the map, with and without the margin). Where the scan's best place is
+another than the true one and no twin lies near, the scan fits the true place at most 0.058 (the
+Nav2 warehouse) and 0.068 (the URDF Maker warehouse, whose map has doubled walls) worse. In the
+depot it never is. What the scan alone would give:
+
+| Recording (scans) | Margin 0.05: right / wrong | 0.08 | 0.10 (default) | 0.15 |
+|---|---|---|---|---|
+| Depot, recording drive 1 (1,065) | 1,036 / 0 | 988 / 0 | 955 / 0 | 888 / 0 |
+| Depot, recording drive 2 (1,068) | 1,045 / 0 | 989 / 0 | 945 / 0 | 885 / 0 |
+| Nav2 warehouse, recording drive (1,322) | 1,065 / 1 | 998 / 0 | 981 / 0 | 881 / 0 |
+| URDF Maker warehouse, 113 places × 8 headings (904) | 511 / 4 | 469 / 0 | 424 / 0 | 333 / 0 |
+
+So 0.10 is 1.5 times the widest gap of a wrong place. A site whose map is less exact, or changes
+more, measures its own recordings before relying on a lower margin (`docs/tuning.md`). (The
+depot's placement sweep, a teleport every 1.8 s, agrees: at all of its 1,628 scans with a usable
+truth, the scan's best place was the true one.)
+
+Replayed offline (single-frame requests, `landfall query`):
+
+| Requests | `disabled` (1.0) | `confirm` | `standalone` |
+|---|---|---|---|
+| URDF Maker warehouse sweep, 113 places × 8 headings (904) | 250 (27.7 %) | 281 (31.1 %) | 487 (53.9 %) |
+| Depot, one drive's images against the other's database (887) | 875 (98.6 %) | 875 | 875 |
+
+None of them gave a wrong pose; in the sweep, every success of `standalone` lay within 0.25 m and
+5° of the truth (median 2.0 cm). Of its 487 poses, 263 came from vision at the scan's best place,
+206 from the scan alone and 18 from vision elsewhere. In the depot, vision already finds every
+place its recording saw, and the scan's place adds nothing. `disabled` ends all 1,791 requests with
+1.0's statuses and poses. The search took a median 27 ms (depot) and 40 ms (the URDF Maker map)
+per frame on 8 threads; with `standalone` a frame took a median 90 ms instead of 63 in the depot.
+On the laptop's 16 threads, with nothing else running, the search took a median 21 ms (depot), 29
+ms (Nav2 warehouse) and 29 ms (URDF Maker map) per frame, 95 % of frames within 29 to 36 ms, and a
+frame 78, 90 and 113 ms instead of 57, 59 and 33 ms with `disabled`.
+
+In the kidnap benchmark (`docs/benchmark.md`, *Results*), `standalone` gave the robot its pose
+from where it stood at 92 % of the depot's placements and 79 % of the warehouse's (1.0: 44 and
+34 %), a median 0.8 s after the first request (1.0: 5.4 and 7.8 s). It lost no placement that 1.0
+localized, as mapped, with goods the map doesn't have (57 against 54 %) or without crate stacks
+the map still has (97 against 81 %), and gained 20, 18 of them from the scan alone where 1.0's
+vision gave no pose. In a corridor and a hall where the scan fits several places alike, every
+placement ended as in 1.0. The kidnap watchdog, whose checks are requests too, undid all 100
+kidnaps a median 2.6 s after them (1.0: 98, in 6.0 s) and all 100 wrong poses given to AMCL in
+2.7 s (1.0: 99, in 5.9 s). No pose was wrong.
+
+Background checks (the kidnap watchdog's, the extrinsics monitor's) search only where the scan
+doesn't fit the localization's pose: there the place is in question, and elsewhere the search
+would be most of a check's CPU time.
+
+Offline, `landfall query --set lidar_first.mode=standalone` replays a recording with the mode; its
+results add the columns `pose_source` (`vision`, `lidar`, `both` or `mixed`), `lidar_gap` and
+`lidar_seconds`.
+
 ## Automatic relocalization
 
 With `auto_trigger.enabled: true`, the node watches the localization's own uncertainty on

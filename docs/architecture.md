@@ -75,11 +75,15 @@ places, match each place's landmarks, solve, refine the pose on the floor with i
 cluster the hypotheses and decide whether the frame is ambiguous: two places pass, the scan fits
 another place of the map clearly better than the winner's, or the winner's inliers came mostly from
 keyframes the build couldn't place (their scans fitted a second place). A winner with fewer than
-`sanity.min_inliers` inliers stands only where the scan fits nowhere else nearly as well. Each
-frame also says how close it came to a pose (its closeness: the best place's worst check against
-its limit). `query/early_stop.hpp` ends a request whose camera stands still and whose frames came
-nowhere near a pose: the frames that follow would show the same. `query/decision.hpp` then decides
-a request from its frames and fuses their poses and covariances.
+`sanity.min_inliers` inliers stands only where the scan fits nowhere else nearly as well. With
+`lidar_first.mode` (`docs/relocalization.md`, *LiDAR first*), the scan is first searched over the
+whole map (`ScanVerifier::bestPlace`): the keyframes at the place it fits best are one more place
+for vision, and with `standalone` a frame without a visual pose takes the scan's place where it
+fits no other place nearly as well. Each frame also says how close it came to a pose (its
+closeness: the best place's worst check against its limit). `query/early_stop.hpp` ends a request
+whose camera stands still and whose frames came nowhere near a pose: the frames that follow would
+show the same. `query/decision.hpp` then decides a request from its frames and fuses their poses
+and covariances.
 
 ## The relocalizer node
 

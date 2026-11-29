@@ -6,11 +6,50 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
+LiDAR first, off by default: with `lidar_first.mode` `disabled` the relocalizer does what 1.0.0
+does. No frozen interface changed; the new parameters, CLI options and result columns are
+additions (*Frozen interfaces* under 1.0.0).
+
 ### Added
 
+- **LiDAR first** (`docs/relocalization.md`, *LiDAR first*; `docs/PLAN.md` V72): the parameter
+  `lidar_first.mode` (`disabled`, the default, keeps 1.0's behavior; `confirm`; `standalone`) and
+  `lidar_first.alone_margin` (0.10). Each frame's scan is searched over the whole map first; vision
+  gets the place where it fits best as one more place, and with `standalone` a pose the scan alone
+  tells apart stands without vision. The result's message, its hypotheses and the debug image tell
+  where the pose came from.
+- `landfall query`: `--set lidar_first.mode=…` and `lidar_first.alone_margin`, and the result
+  columns `pose_source`, `lidar_gap` and `lidar_seconds`.
+- `evaluate_scan_check --lidar-first`: what the scan alone would give on a recording with ground
+  truth, at each margin.
+- Two simulation worlds where the LiDAR alone can't tell places apart, made by
+  `landfall_tools/sim/make_worlds.py`: a corridor with identical door niches and a hall alike
+  turned 180°, with their maps, recording routes and benchmark scenarios
+  (`benchmark_depot.sh SITE=corridor` or `twin_hall`); `LIDAR_FIRST=1` runs the benchmark with
+  `lidar_first.mode standalone`.
+- The kidnap benchmark with LiDAR first, and in the two new worlds with and without it and with
+  AMCL's global localization (`docs/benchmark.md`, *Results*; the result files in
+  `landfall_benchmark/results/seed2027_v1.1/`).
 - The roadmap after 1.0: the README's *Roadmap* and `docs/PLAN.md` §15 (LiDAR first, thresholds
   that calibrate themselves, a map that maintains itself, tooling, comparisons with other
   relocalizers).
+
+### Changed
+
+- The simulation's interactive demo (`sim/scripts/try_depot.sh`) runs the relocalizer with LiDAR
+  first (`sim/params/relocalizer_depot_watchdog_lidar_first.yaml`); `RELOCALIZER_PARAMS` picks
+  another parameter file. The relocalizer's own default stays `disabled`.
+
+### Fixed
+
+- `evaluate_scan_check` skips scans taken within 50 ms of a jump of the ground truth (a teleport):
+  their truth was interpolated between two places.
+- A pose the kidnap watchdog published from a check of the extrinsics monitor (the last of two
+  agreeing checks) came on `~/status` with trigger `monitor`, which `RelocalizationResult` doesn't
+  define; it is the watchdog's relocalization, trigger `watchdog`. The kidnap benchmark counts only
+  the watchdog's poses, and missed these.
 
 ## [1.0.0] - 2026-11-18
 
@@ -528,5 +567,6 @@ relocalizer refuses a database of another schema version). Anything else waits f
   finds nothing doesn't end a request, so run 1 gives 434 successes in 440 requests, not 434 of
   448 (re-run in M5; same successes and wrong poses).
 
-[Unreleased]: https://github.com/ali-pahlevani/Landfall/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ali-pahlevani/Landfall/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ali-pahlevani/Landfall/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ali-pahlevani/Landfall/releases/tag/v1.0.0

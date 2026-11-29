@@ -264,6 +264,26 @@ TEST_F(ScanVerifierTest, NoPlaceFitsBetterThanTheTruePose)
   }
 }
 
+TEST_F(ScanVerifierTest, TheScanFitsTheWholeMapBestWhereItWasTaken)
+{
+  // LiDAR first (plan §15): searched over the whole room, with nothing left out, the scan fits best
+  // where it was taken; the threads don't change the result.
+  landfall::ThreadPool pool(2);
+  for (const Pose2 & truth : {Pose2{3.0, 3.0, 0.3}, Pose2{9.0, 2.0, 2.5}, Pose2{4.5, 7.0, -1.2}}) {
+    const auto scan = verifier_.project(simulateScan(*field_, truth), flat_);
+    const auto best = verifier_.bestPlace(scan, &pool);
+    ASSERT_TRUE(best.found);
+    EXPECT_LT(landfall::translationDistance(best.pose, truth), 0.15);
+    EXPECT_LT(landfall::rotationDistance(best.pose, truth), 3.0 * M_PI / 180.0);
+    EXPECT_TRUE(verifier_.verify(scan, best.pose).passed);
+    const auto serial = verifier_.bestPlace(scan);
+    ASSERT_TRUE(serial.found);
+    EXPECT_EQ(serial.pose.x, best.pose.x);
+    EXPECT_EQ(serial.pose.y, best.pose.y);
+    EXPECT_EQ(serial.pose.yaw, best.pose.yaw);
+  }
+}
+
 TEST(ScanAlternatives, TheTruePoseFitsBetterThanItsLookAlike)
 {
   // Vision put the robot in the wrong half; the post it sees is only in the right one.
@@ -297,4 +317,25 @@ TEST(ScanAlternatives, ExactTwinsFitAlike)
   EXPECT_LT(
     landfall::scanFit(alternative.score) - landfall::scanFit(at_truth.score),
     landfall::ScanCheckParams().alternative_margin);
+}
+
+TEST(ScanAlternatives, ExactTwinsLeaveTheBestPlaceUndecided)
+{
+  // A room alike turned 180 degrees: the scan's best place over the whole map is one of the two
+  // halves, and the other fits as well, so no margin tells them apart and the scan can't stand
+  // alone (LiDAR first, plan §15).
+  const auto field = std::make_shared<LikelihoodField>(makeTwinRoom(false));
+  const landfall::ScanVerifier verifier(field, landfall::ScanCheckParams());
+  const Pose2 truth{3.0, 2.0, 0.3};
+  const auto scan = verifier.project(simulateScan(*field, truth), Vec3(0, 0, -1));
+  const auto best = verifier.bestPlace(scan);
+  ASSERT_TRUE(best.found);
+  EXPECT_TRUE(
+    landfall::translationDistance(best.pose, truth) < 0.15 ||
+    landfall::translationDistance(best.pose, mirrored(truth)) < 0.15);
+  const auto checked = verifier.verify(scan, best.pose);
+  ASSERT_TRUE(checked.passed) << checked.reason;
+  const auto other = verifier.bestAlternative(scan, checked.best_pose);
+  ASSERT_TRUE(other.found);
+  EXPECT_LT(landfall::scanFit(checked.score) - landfall::scanFit(other.score), 0.05);
 }

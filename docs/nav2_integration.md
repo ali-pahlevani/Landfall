@@ -187,6 +187,14 @@ right after a turn, and a 30° turn took 0.8 s: each heading that found nothing 
 From those times, twelve headings take about 17 s where the camera sees nothing near a pose at
 any of them, and about 39 s where every request runs its 2.5 s.
 
+With LiDAR first (`lidar_first.mode: standalone`, 1.1; `docs/relocalization.md`), the first
+request gives the pose wherever the LiDAR scan alone tells the place apart, whichever way the camera
+faces: in the kidnap benchmark 92 % of the depot's placements localized at the first heading
+instead of 44 %, and 79 % of the warehouse's instead of 34 %. Where the scan fits several places
+alike (a corridor, aisles that look the same), only vision decides and the turns matter as before:
+in the benchmark's corridor 36 % localized at the first heading with LiDAR first and without it
+(`docs/benchmark.md`).
+
 A relocalization can move the robot's pose by metres. While the pose was wrong, the scans marked
 obstacles in the costmaps in the wrong places, and the path was planned from the wrong pose. So
 the tree waits a second, for AMCL to publish its new `map -> odom`, then clears both costmaps, and
@@ -313,9 +321,11 @@ the relocalizer published a pose (`~/status`), catches it.
 
 `sim/scripts/try_depot.sh` starts the same setup with Gazebo's window and RViz, for you to drive:
 the depot, the TurtleBot 4 with Landfall's camera, Nav2 with the example tree, AMCL and the
-relocalizer at their defaults (the startup relocalization gives AMCL its pose; the kidnap watchdog
-is on). It needs a database of the depot recording (`docs/recording.md`, "The simulation
-recording") and the display (`LANDFALL_SIM_GUI=1`, `docker/README.md`):
+relocalizer at their defaults but with LiDAR first on (the startup relocalization gives AMCL its
+pose; the kidnap watchdog is on; `sim/params/relocalizer_depot_watchdog_lidar_first.yaml`, and
+`RELOCALIZER_PARAMS` picks another file, `relocalizer_depot_watchdog.yaml` for 1.0's order). It
+needs a database of the depot recording (`docs/recording.md`, "The simulation recording") and the
+display (`LANDFALL_SIM_GUI=1`, `docker/README.md`):
 
 ```bash
 LANDFALL_SIM_GUI=1 scripts/sim.sh 'bash /ws/install/landfall_bringup/share/landfall_bringup/sim/scripts/try_depot.sh /data/depot.landfall.db'
@@ -323,11 +333,12 @@ LANDFALL_SIM_GUI=1 scripts/sim.sh 'bash /ws/install/landfall_bringup/share/landf
 
 In RViz, "Nav2 Goal" sends the robot somewhere, and "2D Pose Estimate" gives AMCL a wrong pose,
 which the kidnap watchdog notices at once and corrects. In Gazebo, select the robot and move it
-with the translate or rotate tool: a kidnap, which the watchdog corrects once the camera sees a
-place the recording saw. `docker exec -it <container> bash` opens a shell next to it, as your user
-like the simulation (source `/opt/ros/jazzy/setup.bash` and `/ws/install/setup.bash`), for `ros2
-service call /landfall_relocalizer/relocalize landfall_msgs/srv/Relocalize "{}"` or `ros2 topic
-echo /landfall_relocalizer/status`. Ctrl-C ends it.
+with the translate or rotate tool: a kidnap, which the watchdog corrects once the LiDAR scan alone
+tells the place apart or the camera sees a place the recording saw. `docker exec -it <container>
+bash` opens a shell next to it, as your user like the simulation (source
+`/opt/ros/jazzy/setup.bash` and `/ws/install/setup.bash`), for `ros2 service call
+/landfall_relocalizer/relocalize landfall_msgs/srv/Relocalize "{}"` or `ros2 topic echo
+/landfall_relocalizer/status`. Ctrl-C ends it.
 
 ### On Humble
 

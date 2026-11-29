@@ -1,0 +1,42 @@
+# Route of the twin hall recording drive (sim/worlds/twin_hall.sdf; x y in metres, map frame, which
+# is Gazebo's): free spots around the hall and through its middle, both halves; Nav2 plans around
+# the pillars and shelves between them. With SPIN_AT_LEG_ENDS=1 (sim/scripts/record_depot.sh) the
+# robot turns on the spot at every spot. Driven forwards, then backwards.
+-8.0 -1.5
+-8.5 -5.0
+---
+-8.5 -5.0
+-3.0 -5.0
+---
+-3.0 -5.0
+3.0 -5.2
+---
+3.0 -5.2
+3.5 -1.5
+---
+3.5 -1.5
+8.5 -2.5
+---
+8.5 -2.5
+8.5 1.5
+---
+8.5 1.5
+8.5 5.0
+---
+8.5 5.0
+3.0 5.0
+---
+3.0 5.0
+-3.0 5.2
+---
+-3.0 5.2
+-3.5 1.5
+---
+-3.5 1.5
+0.0 0.0
+---
+0.0 0.0
+-8.5 2.5
+---
+-8.5 2.5
+-8.5 5.0

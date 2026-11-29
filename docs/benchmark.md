@@ -5,8 +5,8 @@ How well does a robot get its pose back after it was moved without its localizat
 localization, and for Landfall's kidnap watchdog. The numbers in the README come from here.
 
 Everything here runs in the TurtleBot 4 simulation (Gazebo Harmonic, Jazzy; PLAN A8): Nav2's depot
-world, and its warehouse locally. No real robot has run it; `docs/field_validation.md` is how to
-measure it on yours.
+world, its warehouse locally, and two worlds made for 1.1 where the LiDAR alone can't tell places
+apart. No real robot has run it; `docs/field_validation.md` is how to measure it on yours.
 
 ## Setup
 
@@ -18,10 +18,20 @@ measure it on yours.
     lanes. The camera and the LiDAR see them, the map doesn't.
   - `crates_removed`, a stress test: the crate stacks along most lanes are gone, while the map and
     the database still have them. The LiDAR sees through where the map is occupied.
+- **Worlds where the LiDAR alone can't tell places apart** (1.1; `landfall_tools/sim/make_worlds.py`
+  makes them, their maps and their textures): `corridor`, 48 m long and 2.4 m wide, with identical
+  door niches every 4 m on both sides (away from its ends the scan fits every 4 m along it, and
+  turned 180°, alike), and `twin_hall`, 20 x 12 m, whose walls, pillars and shelves are the same to
+  the LiDAR turned 180° about its centre. Every wall and obstacle carries a texture of its own, so
+  the camera tells apart what the LiDAR can't. Their map frame is Gazebo's world frame.
 - **Robot**: the TurtleBot 4 with Landfall's 640 x 480 camera (`sim/urdf/landfall_tb4.urdf.xacro`).
 - **Database**: the first M2 recording drive (`docs/recording.md`): the depot's lanes driven both
   ways, 419 keyframes; `classical` (ORB, bag of words) and `learned_cpu` (XFeat, EigenPlaces)
-  databases of the same drive. Every condition uses them unchanged.
+  databases of the same drive. Every condition uses them unchanged. In the two new worlds, one
+  `classical` database each, of a drive along `sim/routes/corridor_loop.txt` and
+  `twin_hall_loop.txt`: 158 keyframes and 5,512 landmarks, with a view within 1 m of 95 % of the
+  23 m² the robot can reach, and 187 keyframes and 9,000 landmarks, 59 % of 134 m² (the build
+  report); their keyframe poses lay a median 1.8 and 2.2 cm from the truth.
 - **Localization**: Landfall's `localization.launch.xml` with the simulation's AMCL parameters
   (`sim/params/localization_depot_sim.yaml`: 500 to 2000 particles, the likelihood field model)
   and the relocalizer's defaults (`sim/params/relocalizer_depot_sim.yaml`), with the kidnap watchdog
@@ -93,7 +103,14 @@ take the method `watchdog`, and its wrong-pose runs `-p watchdog.wrong_pose:=tru
 `SITE=warehouse` runs it in the TurtleBot 4 warehouse (condition `nominal` only), with a database
 of a warehouse recording: `sim/scripts/record_depot.sh` records it with `WORLD`, `MAP`,
 `INITIAL_POSE`, `SPIN_AT_LEG_ENDS=1` and the route `sim/routes/warehouse_loop.txt` (the script's
-header lists them), and `scenarios/warehouse.yaml` holds its `world_to_map`.
+header lists them), and `scenarios/warehouse.yaml` holds its `world_to_map`. `SITE=corridor` and
+`SITE=twin_hall` run it in the two worlds where the LiDAR alone can't tell places apart
+(`sim/worlds/corridor.sdf`, a corridor with identical door niches every 4 m, and `twin_hall.sdf`,
+a hall alike turned 180°; made, with their maps and textures, by
+`landfall_tools/sim/make_worlds.py`), recorded the same way along `sim/routes/corridor_loop.txt`
+and `twin_hall_loop.txt`; their map frame is Gazebo's. `LIDAR_FIRST=1` runs the relocalizer with
+`lidar_first.mode standalone` (`sim/params/relocalizer_depot_sim_lidar_first.yaml`, and
+`relocalizer_depot_watchdog_lidar_first.yaml` for the watchdog).
 
 ## Development: two wrong poses, and the scan alternatives check
 
@@ -424,10 +441,114 @@ database. The tables are `summarize_benchmark`'s output; the runner's CSV files 
   `added_objects`, `crates_removed`) stand for the 1.0 build: its requests are unchanged since
   (V64 to V70 changed the watchdog, the background checks and names). The result files are
   in [`landfall_benchmark/results/seed2027_v1.0/`](../landfall_benchmark/results/seed2027_v1.0/).
+- **LiDAR first** (1.1, 2026-11-19, 20 and 28, PLAN V72): the relocalizer with
+  `lidar_first.mode standalone` (`LIDAR_FIRST=1`) and its other defaults, with the same databases
+  and placements; in the two new worlds also without it (1.0's order) and AMCL's global
+  localization (`docs/relocalization.md`, *LiDAR first*):
+
+  | Scenario | Method | Placements | Success | Wrong (95 % upper bound) | Inaccurate | Miss | First heading | Time to localize (median / p90) | Published error (median) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | nominal (classical; LiDAR first) | landfall | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | 92.0 % | 0.8 s / 0.9 s | 3.4 cm |
+  | added_objects (classical; LiDAR first) | landfall | 100 | 57.0 % | 0 (3.6 %) | 0.0 % | 43.0 % | 45.0 % | 0.8 s / 10.3 s | 3.4 cm |
+  | crates_removed (classical; LiDAR first) | landfall | 100 | 97.0 % | 0 (3.6 %) | 0.0 % | 3.0 % | 65.0 % | 0.8 s / 19.9 s | 3.4 cm |
+  | warehouse (classical; LiDAR first) | landfall | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | 79.0 % | 0.8 s / 7.9 s | 4.8 cm |
+  | corridor (classical) | landfall | 100 | 98.0 % | 0 (3.6 %) | 1.0 % | 1.0 % | 36.0 % | 5.8 s / 13.9 s | 2.5 cm |
+  | corridor (classical; LiDAR first) | landfall | 100 | 98.0 % | 0 (3.6 %) | 1.0 % | 1.0 % | 36.0 % | 5.9 s / 15.5 s | 2.3 cm |
+  | corridor (AMCL) | amcl | 100 | 6.0 % | 42 (52.3 %) | 0.0 % | 52.0 % | - | 19.0 s / 25.8 s | - |
+  | twin hall (classical) | landfall | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | 46.0 % | 3.3 s / 17.1 s | 3.5 cm |
+  | twin hall (classical; LiDAR first) | landfall | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | 46.0 % | 3.3 s / 16.0 s | 3.3 cm |
+  | twin hall (AMCL) | amcl | 100 | 13.0 % | 59 (68.7 %) | 10.0 % | 18.0 % | - | 8.4 s / 16.0 s | - |
+  | nominal (classical; LiDAR first) | watchdog | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | - | - / - | 3.2 cm |
+  | nominal; wrong pose (classical; LiDAR first) | watchdog | 100 | 100.0 % | 0 (3.6 %) | 0.0 % | 0.0 % | - | - / - | 3.3 cm |
+
+  | Scenario | Detected | Time to detect (median / p90) | Needless relocalizations | Observed with a right localization |
+  |---|---|---|---|---|
+  | nominal (classical; LiDAR first) | 100.0 % | 2.6 s / 3.1 s | 0 (0.0 per hour) | 50 min |
+  | nominal; wrong pose (classical; LiDAR first) | 100.0 % | 2.7 s / 4.1 s | 0 (0.0 per hour) | 50 min |
+
+  The corridor's and the hall's `classical` rows are 1.1 with `lidar_first.mode disabled`.
+
+  *Where the scan tells places apart*, the pose came from where the robot stood: 92 of the depot's
+  placements and 79 of the warehouse's localized at the first heading (1.0: 44 and 34), a median
+  0.8 s after the first request (1.0: 5.4 and 7.8 s; 90 % within 0.9 and 7.9 s), and all 100 in
+  both (1.0: 99 and 100). In the depot 45 poses came from the scan alone, 47 from vision at the
+  place the scan fitted best and 8 from frames of both; in the warehouse 46, 40 and 2, and 12 from
+  vision at another place, after turning (a median 7.3 s). The scan-alone poses lay a median 3.5
+  and 4.5 cm from the truth (at most 4.5 and 11.6 cm; vision's a median 2.2 and 5.1 cm), about as
+  far as the map lies from Gazebo's world: the depot recordings' scans fit its map best a median
+  3.6 cm from the truth. Of the warehouse's 21 placements without a pose at the first heading, 15
+  got `NO_MATCH` there, most of them early (no place near a pose, and the scan's best place fitting
+  far less than the margin better than any other), 3 `REJECTED_SCAN_CHECK`, and one each
+  `REJECTED_SANITY`, `REJECTED_CONSISTENCY` (two frames 0.18 m apart) and `AMBIGUOUS`. A scan
+  stands alone only where its best place fits every other at least 0.10 better: 74 % of the
+  warehouse recording's scans, while their best place is the true one for nearly all of them
+  (`docs/relocalization.md`), so §15's 90 % at the first heading is missed in the warehouse. A
+  lower margin is 1.2's work, calibrated for each site: at 0.05 the analysis found wrong places.
+
+  *Where the scan can't tell places apart*, the outcomes are 1.0's: in the corridor and the hall
+  no pose came from the scan alone, and every placement ended as without LiDAR first (98 and 100 %
+  localized, 36 and 46 at the first heading); vision found the pose at the place the scan fitted
+  best for 25 and 49 of them. In the corridor one placement got an inaccurate pose either way (2.9
+  cm off, then AMCL 4.6 cm and 6.9° off after its turn) and one no pose at any of its twelve
+  headings (`NO_MATCH`). AMCL's global localization claimed a wrong pose at 42 and 59 placements,
+  reporting a median standard deviation of 9.3 and 7.1 cm: in the corridor a median 13.6 m off, 23
+  of them turned about 180° (the corridor's mirror image) and 25 of the 42 off by about a multiple
+  of the niches' 4 m; in the hall a median 10.5 m off, 21 of them within 0.5 m of the place turned
+  180° about the hall's centre.
+
+  *Changed worlds*: with the goods the map doesn't have (`added_objects`), 57 placements localized
+  (1.0: 54), 45 at the first heading (1.0: 22); without the crate stacks the map still has
+  (`crates_removed`), 97 (1.0: 81), 65 at the first heading (1.0: 34); both a median 0.8 s after
+  the first request (1.0: 5.4 and 5.9 s). Neither lost a placement that 1.0 localized. Of the 19
+  placements they gained (and the one as mapped), 18 got their pose from the scan alone, one from
+  frames of both and one from vision at the scan's place, at headings where 1.0's vision had given
+  no pose that passed its checks; the scan-alone poses lay at most 4.5 cm from the truth. Where the
+  scan passes through the missing stacks or stops at the goods, the scan check refuses the scan's
+  place as it refuses vision's poses: 19 of the 43 misses with the goods ended
+  `REJECTED_SCAN_CHECK` (1.0: 18 of 46).
+
+  *Kidnap watchdog* (`sim/params/relocalizer_depot_watchdog_lidar_first.yaml`): it noticed and
+  undid all 100 kidnaps (1.0: 98), a median 2.6 s after the kidnap (90 % within 3.1 s, 83 within
+  3 s; 1.0: 6.0 s, 22.4 s and 39), and all 100 wrong poses given to AMCL (1.0: 99), a median 2.7 s
+  after the wrong pose (90 % within 4.1 s, 81 within 3 s; 1.0: 5.9 s, 25.7 s and 39), without a
+  wrong pose (a median 3.2 and 3.3 cm off, at most 13.1 and 10.4 cm) or a needless relocalization
+  in 50 minutes of each. Its triggers are 1.0's and start a check at once; what changed is the
+  check, which no longer waits for the camera to see a place it knows. Of the kidnaps' poses, 42
+  came from the scan alone, 47 from vision at the place the scan fitted best and 11 from frames of
+  both, and the checks found nothing (`NO_MATCH`) 90 times (1.0: 158). Of the wrong poses'
+  corrections, 22 came from vision alone: their checks began right after the wrong pose, while the
+  localization's pose at the frames' stamps was still the right one, so the scan fitted it and the
+  search didn't run. The watchdog also undid the two kidnaps and the one wrong pose that 1.0
+  missed.
+
+  *Covariance*: 98 of the depot's 100 published positions lay inside their 95 % ellipse (1.0: 97 of
+  99), 81 of the warehouse's (1.0: 80 of 100); of the warehouse's scan-alone poses, 37 of 46.
+
+  *CPU*: a frame costs 2 to 4.5 times as much: in the simulation, which shares the laptop's CPU, a
+  frame took the relocalizer a median 125 ms in the depot and 186 ms in the warehouse (1.0: 62 and
+  41 ms), 110 and 111 ms in the corridor and the hall (1.0's order: 41 and 45 ms). Offline, with
+  nothing else running, on the laptop's 16 threads: the search took a median 21 ms a frame in the
+  depot and 29 ms in the warehouse and on the URDF Maker map (95 % within 29 to 36 ms), and a frame
+  78, 90 and 113 ms (`disabled`: 57, 59 and 33 ms; `docs/relocalization.md`, *LiDAR first*).
+
+  The runs used the build of 2026-11-19, the kidnap watchdog's that of 2026-11-20: it differs in
+  two diagnostic texts and in the status of a pose the watchdog publishes from the extrinsics
+  monitor's check, which now names the watchdog (`CHANGELOG.md`, *Fixed*); no decision changed.
+  The result files are in
+  [`landfall_benchmark/results/seed2027_v1.1/`](../landfall_benchmark/results/seed2027_v1.1/).
 - **Runs.** Two runs were interrupted when the host went down and resumed at the next placement
   (`first_placement`) with the same build, models and database: `learned_cpu` nominal after
   placement 8, `learned_cpu` lighting after placement 21. The runner's startup fallback (above)
-  was added for the `added_objects` runs; the placements and the relocalizer stayed the same.
+  was added for the `added_objects` runs; the placements and the relocalizer stayed the same. Of
+  1.1's runs, the hall's without LiDAR first was stopped after 57 placements and resumed at the
+  next one with the same build; the depot's with LiDAR first was started twice before and set aside
+  after 4 and 5 placements (the first shared its ROS domain with another ROS 2 system on the host,
+  the second's results didn't yet say where each pose came from), then run from the start. The
+  watchdog's with LiDAR first ran once on the build of 2026-11-19 and was set aside: at 2 of its
+  100 placements the watchdog published a right pose from the extrinsics monitor's check, whose
+  status named the monitor, and the runner, which counts the watchdog's poses, counted them as
+  missed. With the wrong pose it was stopped after 6 placements; both ran again on the fixed
+  build.
 
 "Same session" and "different session" are measured offline, on the recorded drives
 (`docs/relocalization.md`, PLAN V54).

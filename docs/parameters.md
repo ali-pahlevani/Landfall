@@ -62,6 +62,8 @@ Relocalizer node (`relocalizer_node`, component `landfall::ros::RelocalizerNode`
 | `kidnap_watchdog.max_translation` | double | `1` | [0.1, 10] | at runtime | A check disagrees with the localization when their poses differ by more metres |
 | `kidnap_watchdog.min_scan_fit` | double | `0.2` | [-1, 1] | at runtime | An early check starts when, for a second, the scan at the localization's pose fits the map worse than this: its hit ratio minus the share of beams that see through obstacles (-1: never) |
 | `kidnap_watchdog.period` | double | `10` | [1, 3600] | at startup | Seconds between the watchdog's scheduled checks (dry-run requests). Early checks take the place of scheduled ones: on average at most one check per period |
+| `lidar_first.alone_margin` | double | `0.1` | [0, 1] | at runtime | lidar_first.mode standalone: how much worse (hit ratio less violation ratio) every other place must fit for the scan alone to give the pose (no place within 1 m almost as good) |
+| `lidar_first.mode` | string | `"disabled"` |  | at runtime | disabled: vision proposes, the LiDAR verifies (1.0); confirm: each frame's scan is first searched over the whole map and its best place is also a place for vision; standalone: and a pose the scan alone tells apart stands without vision |
 | `localization.pose_topic` | string | `"amcl_pose"` |  | at startup | PoseWithCovarianceStamped of the localization (auto trigger, extrinsics monitor, kidnap watchdog, shadow log) |
 | `map_yaml` | string | `""` |  | at startup | Optional map_server YAML; its file hashes must equal the database's |
 | `matching.min_cosine` | double | `0.82` | [0, 1] | at runtime | Smallest cosine for float descriptors (mutual nearest) |

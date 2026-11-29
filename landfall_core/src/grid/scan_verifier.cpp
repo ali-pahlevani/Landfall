@@ -237,6 +237,17 @@ ScanCheckResult ScanVerifier::verify(const ProjectedScan & scan, const Pose2 & h
 ScanAlternative ScanVerifier::bestAlternative(
   const ProjectedScan & scan, const Pose2 & pose, ThreadPool * pool) const
 {
+  return search(scan, &pose, pool);
+}
+
+ScanAlternative ScanVerifier::bestPlace(const ProjectedScan & scan, ThreadPool * pool) const
+{
+  return search(scan, nullptr, pool);
+}
+
+ScanAlternative ScanVerifier::search(
+  const ProjectedScan & scan, const Pose2 * excluded, ThreadPool * pool) const
+{
   ScanAlternative best;
   if (scan.endpoints.empty() || positions_.empty()) {
     return best;
@@ -292,7 +303,7 @@ ScanAlternative ScanVerifier::bestAlternative(
       const Vec2 & p = positions_[i];
       for (int h = 0; h < headings; ++h) {
         const Pose2 candidate{p.x(), p.y(), -M_PI + h * kAlternativeAngleStepDeg * M_PI / 180.0};
-        if (samePlace(candidate, pose)) {
+        if (excluded != nullptr && samePlace(candidate, *excluded)) {
           continue;
         }
         // Stop early once even perfect remaining beams couldn't reach the heap.
@@ -374,7 +385,7 @@ ScanAlternative ScanVerifier::bestAlternative(
         }
       }
     }
-    if (!samePlace(pose_r, pose)) {
+    if (excluded == nullptr || !samePlace(pose_r, *excluded)) {
       refined[c] = {true, pose_r, score(scan, pose_r, true)};
     }
   };

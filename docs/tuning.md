@@ -126,6 +126,15 @@ poses before what it does to successes. All parameters are listed in `docs/param
   of their inliers from them were at most 22 cm off (median 3.5 cm), those with 90 % or more up to
   0.56 m (median 26 cm). Raising it gains poses in such aisles and risks half-metre errors; fixing
   the map's doubled walls gains them safely.
+- **LiDAR first** (`lidar_first.mode`, `disabled`; `lidar_first.alone_margin`, 0.10;
+  `docs/relocalization.md`, *LiDAR first*). `confirm` costs a search over the map per frame and
+  gains the places retrieval misses; `standalone` also lets the scan alone give the pose where it
+  fits no other place within the margin, from any heading. On four recordings with ground truth,
+  wrong places without a twin fitted at most 0.068 better than the true one; 0.10 gave no wrong
+  pose there and 0.05 five. Before lowering the margin, run `evaluate_scan_check --lidar-first` on
+  recordings of your site: maps with doubled walls or goods that come and go shrink the gaps, and
+  the scan alone has no camera to catch it. Raising it costs successes from the scan alone (in the
+  depot 955 of 1,065 scans at 0.10, 888 at 0.15), not safety.
 - **Sanity** (`sanity.*`). The height and tilt limits assume the extrinsics are right: a camera
   that moved on its mount makes requests fail here (the extrinsics monitor reports it). The inlier
   limits (`sanity.min_inliers`, 40) apply to every backend. `sanity.min_inlier_ratio` is 0.1:

@@ -435,6 +435,19 @@ void RelocalizerNode::declareParameters()
     describe(
       "Publish the scan check's best pose of its search window instead of vision's", kDynamic));
   declare_parameter(
+    "lidar_first.mode", "disabled",
+    describe(
+      "disabled: vision proposes, the LiDAR verifies (1.0); confirm: each frame's scan is first "
+      "searched over the whole map and its best place is also a place for vision; standalone: "
+      "and a pose the scan alone tells apart stands without vision",
+      kDynamic));
+  declare_parameter(
+    "lidar_first.alone_margin", 0.10,
+    describe(
+      "lidar_first.mode standalone: how much worse (hit ratio less violation ratio) every other "
+      "place must fit for the scan alone to give the pose (no place within 1 m almost as good)",
+      0.0, 1.0, kDynamic));
+  declare_parameter(
     "auto_trigger.max_std_xy", 0.5,
     describe(
       "The localization is uncertain above this std in x or y, metres", 0.05, 10.0, kDynamic));
@@ -529,6 +542,10 @@ RelocalizerNode::Settings RelocalizerNode::readSettings() const
   s.models_dir = expandHome(get_parameter("backend.models_dir").as_string());
   s.execution_provider = get_parameter("backend.execution_provider").as_string();
   requireOneOf("backend.execution_provider", s.execution_provider, {"cpu", "cuda", "tensorrt"});
+  // A threshold (read per request), checked here too: set_parameters checks later changes.
+  requireOneOf(
+    "lidar_first.mode", get_parameter("lidar_first.mode").as_string(),
+    {"disabled", "confirm", "standalone"});
   s.output_mode = get_parameter("output.mode").as_string();
   requireOneOf("output.mode", s.output_mode, {"topic", "service"});
   s.output_topic = get_parameter("output.topic").as_string();
@@ -613,6 +630,9 @@ RelocalizerNode::Thresholds RelocalizerNode::readThresholds() const
   l.scan.alternative_margin = get_parameter("scan_check.alternative_margin").as_double();
   l.scan.unique_margin = get_parameter("scan_check.unique_margin").as_double();
   l.scan.max_twin_support = get_parameter("scan_check.max_twin_support").as_double();
+  l.lidar_first = parseLidarFirstMode(get_parameter("lidar_first.mode").as_string())
+                    .value_or(LidarFirstMode::kDisabled);  // validated on set
+  l.lidar_alone_margin = get_parameter("lidar_first.alone_margin").as_double();
   t.scan_max_time_offset = get_parameter("scan.max_time_offset").as_double();
   t.auto_trigger.max_std_xy = get_parameter("auto_trigger.max_std_xy").as_double();
   t.auto_trigger.max_std_yaw_deg = get_parameter("auto_trigger.max_std_yaw_deg").as_double();
@@ -675,6 +695,10 @@ rcl_interfaces::msg::SetParametersResult RelocalizerNode::validateParameters(
       p.as_string() != "fixed") {
       result.successful = false;
       result.reason = "output.covariance must be estimated or fixed";
+    }
+    if (text && p.get_name() == "lidar_first.mode" && !parseLidarFirstMode(p.as_string())) {
+      result.successful = false;
+      result.reason = "lidar_first.mode must be disabled, confirm or standalone";
     }
   }
   return result;
@@ -1425,18 +1449,26 @@ bool RelocalizerNode::publishConfirmedCheck(Result result, const Pose2 & pose)
     scan_fit_settle_ns_ = stamp + 1'000'000'000;
     watchdog_.published(steadySeconds());
   }
-  const std::string dry_run = " (dry run, not published)";
-  if (
-    result.message.size() >= dry_run.size() &&
-    result.message.compare(result.message.size() - dry_run.size(), dry_run.size(), dry_run) == 0) {
-    result.message.erase(result.message.size() - dry_run.size());
-  }
-  result.message += "; the kidnap watchdog's check, confirmed by the one before it";
-  result.published = true;
   Request request;
   request.trigger = "watchdog";
-  answer(request, result);  // ~/status, like any relocalization
+  answer(request, confirmedCheckResult(std::move(result)));  // ~/status, like any relocalization
   return true;
+}
+
+RelocalizerNode::Result confirmedCheckResult(RelocalizerNode::Result check)
+{
+  const std::string dry_run = " (dry run, not published)";
+  if (
+    check.message.size() >= dry_run.size() &&
+    check.message.compare(check.message.size() - dry_run.size(), dry_run.size(), dry_run) == 0) {
+    check.message.erase(check.message.size() - dry_run.size());
+  }
+  check.message += "; the kidnap watchdog's check, confirmed by the one before it";
+  check.published = true;
+  // The watchdog published it, whichever check it was: "monitor" is no trigger of
+  // RelocalizationResult (service, startup, auto or watchdog).
+  check.trigger = "watchdog";
+  return check;
 }
 
 bool RelocalizerNode::staticChain(const std::string & a, const std::string & b) const
@@ -2006,6 +2038,30 @@ RelocalizerNode::Result RelocalizerNode::run(const Request & request, bool * pre
       " frames from a camera that stood still came nowhere near a pose (closeness " +
       fixed(early_stop.bestCloseness(), 2) + ")";
   }
+  // Where a pose comes from (LiDAR first, plan §15), for the success message below.
+  std::string pose_source;
+  if (decision.status == Status::kSuccess && !valid_frames.empty()) {
+    std::size_t from_scan = 0;
+    std::size_t agreeing = 0;
+    double smallest_gap = 1.0;
+    for (const FrameResult & f : valid_frames) {
+      if (f.pose_source == PoseSource::kLidar) {
+        ++from_scan;
+        smallest_gap = std::min(smallest_gap, f.lidar.uniqueness.alternative_gap);
+      } else if (f.lidar.agrees) {
+        ++agreeing;
+      }
+    }
+    if (from_scan == valid_frames.size()) {
+      pose_source = "from the LiDAR scan alone (vision gave no pose): it fits here at least " +
+                    fixed(smallest_gap, 2) + " better than anywhere else";
+    } else if (from_scan > 0) {
+      pose_source = std::to_string(from_scan) + " of " + std::to_string(valid_frames.size()) +
+                    " frames from the LiDAR scan alone, the others from vision";
+    } else if (agreeing == valid_frames.size()) {
+      pose_source = "vision, at the place the LiDAR scan fits best";
+    }
+  }
   if (monitor_sample && decision.status == Status::kSuccess) {
     // Only requests that passed every check: one sample, from the latest slow frame.
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -2056,6 +2112,26 @@ RelocalizerNode::Result RelocalizerNode::run(const Request & request, bool * pre
     msg.stage_reached = static_cast<uint8_t>(h.stage);
     msg.rejection_reason = h.rejection;
     result.hypotheses.push_back(msg);
+  }
+  if (last_frame.lidar.found) {
+    // The scan's best place over the map (LiDAR first): first when its pose is the frame's.
+    const LidarResult & lidar = last_frame.lidar;
+    landfall_msgs::msg::Hypothesis msg;
+    msg.pose = toPoseMsg(landfall::toPose3(lidar.pose));
+    msg.stage_reached =
+      static_cast<uint8_t>(lidar.check.passed ? Stage::kScanPassed : Stage::kSanityPassed);
+    if (!lidar.check.passed) {
+      msg.rejection_reason = "the LiDAR scan's best place: scan check: " + lidar.check.reason;
+    } else if (!lidar.rejection.empty()) {
+      msg.rejection_reason = lidar.rejection;
+    } else if (!lidar.accepted && !lidar.agrees) {
+      msg.rejection_reason = "the LiDAR scan's best place: vision found no pose there";
+    }
+    if (lidar.accepted) {
+      result.hypotheses.insert(result.hypotheses.begin(), msg);
+    } else {
+      result.hypotheses.push_back(msg);
+    }
   }
 
   if (decision.status == Status::kSuccess && decision.pose) {
@@ -2113,6 +2189,9 @@ RelocalizerNode::Result RelocalizerNode::run(const Request & request, bool * pre
     result.pose = msg;
     result.message = "localized at " + poseText(pose) + " from " +
                      std::to_string(decision.frames_used) + " frames";
+    if (!pose_source.empty()) {
+      result.message += "; " + pose_source;
+    }
     if (publishing) {
       std::string error;
       result.published = publish(msg, &error);
@@ -2242,8 +2321,11 @@ void RelocalizerNode::publishDebugImage(
       cv::circle(canvas, cv::Point2d(p.x(), p.y()), 3, cv::Scalar(0, 220, 0), 2);
     }
   }
-  const std::string text = std::string(toString(static_cast<Status>(result.status))) + "  " +
-                           std::to_string(h != nullptr ? h->sanity.num_inliers : 0) + " inliers";
+  const bool from_scan = frame.pose && frame.pose_source == PoseSource::kLidar;
+  const std::string text =
+    std::string(toString(static_cast<Status>(result.status))) + "  " +
+    (from_scan ? std::string("LiDAR scan alone")
+               : std::to_string(h != nullptr ? h->sanity.num_inliers : 0) + " inliers");
   cv::putText(
     canvas, text, cv::Point(10, 25), cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
   cv_bridge::CvImage out;
@@ -2272,7 +2354,24 @@ void RelocalizerNode::dump(
       .field("twin_ambiguous", frame.twin_ambiguous)
       .field("closeness", frame.closeness)
       .field("alternatives_skipped", frame.alternatives_skipped)
-      .field("seconds", frame.timings.total_s);
+      .field("seconds", frame.timings.total_s)
+      .field("pose_source", frame.pose_source == PoseSource::kLidar ? "lidar" : "vision");
+    // The scan's search over the map (lidar_first.mode).
+    if (frame.lidar.searched) {
+      json.field("lidar_seconds", frame.timings.lidar_s)
+        .field("lidar_found", frame.lidar.found)
+        .field("lidar_passed", frame.lidar.check.passed)
+        .field("lidar_place_keyframes", frame.lidar.place_keyframes)
+        .field("lidar_agrees", frame.lidar.agrees)
+        .field("lidar_accepted", frame.lidar.accepted);
+      if (frame.lidar.uniqueness.measured) {
+        json.field("lidar_alternative_gap", frame.lidar.uniqueness.alternative_gap)
+          .field("lidar_twin", frame.lidar.uniqueness.twin);
+      }
+      if (!frame.lidar.rejection.empty()) {
+        json.field("lidar_rejection", frame.lidar.rejection);
+      }
+    }
     // What the scan told apart at the best place (scan_check.check_alternatives).
     if (frame.uniqueness.measured) {
       json.field("alternative_gap", frame.uniqueness.alternative_gap);

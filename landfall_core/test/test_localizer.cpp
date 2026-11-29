@@ -721,6 +721,167 @@ TEST_F(LocalizerTest, PosesOnFlaggedKeyframesAreAmbiguous)
   EXPECT_EQ(unflagged.hypotheses[static_cast<std::size_t>(unflagged.best)].twin_support, 0.0);
 }
 
+landfall::LocalizerParams lidarFirst(landfall::LidarFirstMode mode)
+{
+  landfall::LocalizerParams params;
+  params.lidar_first = mode;
+  return params;
+}
+
+TEST_F(LocalizerTest, LidarFirstIsOffByDefault)
+{
+  // 1.x keeps 1.0's behavior unless the mode is turned on (plan D16): no search, the same results.
+  EXPECT_EQ(landfall::LocalizerParams().lidar_first, landfall::LidarFirstMode::kDisabled);
+  EXPECT_EQ(landfall::parseLidarFirstMode("disabled"), landfall::LidarFirstMode::kDisabled);
+  EXPECT_EQ(landfall::parseLidarFirstMode("confirm"), landfall::LidarFirstMode::kConfirm);
+  EXPECT_EQ(landfall::parseLidarFirstMode("standalone"), landfall::LidarFirstMode::kStandalone);
+  EXPECT_FALSE(landfall::parseLidarFirstMode("on"));
+  EXPECT_STREQ(landfall::toString(landfall::LidarFirstMode::kConfirm), "confirm");
+  const auto map = landfall::LocalizationMap::load(*db_path_);
+  landfall::Localizer localizer(map, {});
+  const auto path = landfall::test::loopBothWays(0, 0, 10, 6, 1.0);
+  for (std::size_t k = 0; k < path.size(); k += 16) {
+    auto frame = query(*world_, path[k], 1100 + static_cast<int>(k));
+    frame.features = thin(*frame.features, 0);
+    const auto result = localizer.localize(frame);
+    EXPECT_FALSE(result.lidar.searched) << k;
+    EXPECT_FALSE(result.pose) << k;
+  }
+}
+
+TEST_F(LocalizerTest, TheScanAloneStandsWhereVisionSeesNothingItKnows)
+{
+  // Frames with no feature of the map (only the distractors): vision finds nothing. With
+  // lidar_first.mode standalone, the scan's best place stands where every other place fits at
+  // least lidar_first.alone_margin worse; with confirm, or disabled, nothing does. Never wrong.
+  // The room's only asymmetry is the 1 m obstacle block: the scan tells the room from its mirror
+  // image (turned 180 degrees) by a few hundredths, so this test takes a margin of 0.03.
+  const auto map = landfall::LocalizationMap::load(*db_path_);
+  auto standalone = lidarFirst(landfall::LidarFirstMode::kStandalone);
+  standalone.lidar_alone_margin = 0.03;
+  landfall::Localizer on(map, standalone);
+  landfall::Localizer confirm(map, lidarFirst(landfall::LidarFirstMode::kConfirm));
+  landfall::Localizer off(map, {});
+  auto impossible = lidarFirst(landfall::LidarFirstMode::kStandalone);
+  impossible.lidar_alone_margin = 2.0;
+  landfall::Localizer strict(map, impossible);
+  const auto path = landfall::test::loopBothWays(0, 0, 10, 6, 1.0);
+  int localized = 0;
+  int wrong = 0;
+  int queries = 0;
+  double smallest_gap = 1.0;
+  double largest_gap = -1.0;
+  for (std::size_t k = 0; k < path.size(); k += 4) {
+    auto frame = query(*world_, path[k], 1200 + static_cast<int>(k));
+    frame.features = thin(*frame.features, 0);
+    ++queries;
+    EXPECT_FALSE(off.localize(frame).pose) << k;
+    const auto confirmed = confirm.localize(frame);
+    EXPECT_TRUE(confirmed.lidar.searched) << k;
+    EXPECT_FALSE(confirmed.pose) << k;
+    const auto refused = strict.localize(frame);
+    EXPECT_FALSE(refused.pose) << k;
+    if (refused.lidar.uniqueness.measured && !refused.lidar.uniqueness.twin) {
+      EXPECT_NE(refused.lidar.rejection.find("lidar_first.alone_margin"), std::string::npos)
+        << refused.lidar.rejection;
+      EXPECT_LT(refused.closeness, 1.0);
+    }
+    const auto result = on.localize(frame);
+    EXPECT_TRUE(result.lidar.searched) << k;
+    if (result.lidar.uniqueness.measured) {
+      smallest_gap = std::min(smallest_gap, result.lidar.uniqueness.alternative_gap);
+      largest_gap = std::max(largest_gap, result.lidar.uniqueness.alternative_gap);
+    }
+    if (!result.pose) {
+      EXPECT_FALSE(result.lidar.rejection.empty()) << k;
+      continue;
+    }
+    ++localized;
+    EXPECT_EQ(result.pose_source, landfall::PoseSource::kLidar);
+    EXPECT_TRUE(result.lidar.accepted);
+    EXPECT_EQ(result.best, -1);
+    EXPECT_FALSE(result.ambiguity.ambiguous);
+    EXPECT_TRUE(result.lidar.uniqueness.unique);
+    EXPECT_GE(result.lidar.uniqueness.alternative_gap, 0.03);
+    EXPECT_DOUBLE_EQ(result.closeness, 1.0);
+    const double error = landfall::translationDistance(*result.pose, path[k]);
+    wrong += error > 0.25 ? 1 : 0;
+    EXPECT_LT(error, 0.05) << k;
+    EXPECT_LT(landfall::rotationDistance(*result.pose, path[k]), deg(1.0)) << k;
+    // A covariance of its own: positive definite, centimetres.
+    const Mat3 & c = result.covariance;
+    EXPECT_GT(c.determinant(), 0.0) << k;
+    EXPECT_LT(std::sqrt(std::max(c(0, 0), c(1, 1))), 0.2) << k;
+    // Its scores: no inliers, the scan's.
+    const auto scores = landfall::summarizeScores({result});
+    EXPECT_TRUE(scores.any);
+    EXPECT_EQ(scores.num_inliers, 0);
+    EXPECT_TRUE(scores.scan);
+    EXPECT_TRUE(scores.alternative_gap_measured);
+  }
+  RecordProperty("localized", localized);
+  RecordProperty("smallest_gap", std::to_string(smallest_gap));
+  RecordProperty("largest_gap", std::to_string(largest_gap));
+  EXPECT_EQ(wrong, 0);
+  EXPECT_GE(localized, queries / 2) << "gaps " << smallest_gap << " to " << largest_gap;
+}
+
+TEST_F(LocalizerTest, TheScanProposesThePlaceRetrievalMissed)
+{
+  // Retrieval finding nothing (top_k 0): vision has no place to solve, unless the scan proposes
+  // one. With lidar_first.mode confirm the frames localize by vision at the scan's best place: the
+  // pose is vision's, with its inliers and every 1.0 check.
+  const auto map = landfall::LocalizationMap::load(*db_path_);
+  landfall::LocalizerParams blind;
+  blind.top_k = 0;
+  landfall::Localizer off(map, blind);
+  blind.lidar_first = landfall::LidarFirstMode::kConfirm;
+  landfall::Localizer confirm(map, blind);
+  const auto path = landfall::test::loopBothWays(0, 0, 10, 6, 1.0);
+  int localized = 0;
+  int queries = 0;
+  for (std::size_t k = 0; k < path.size(); k += 4) {
+    const auto frame = query(*world_, path[k], 1300 + static_cast<int>(k));
+    ++queries;
+    EXPECT_FALSE(off.localize(frame).pose) << k;
+    const auto result = confirm.localize(frame);
+    if (!result.pose) {
+      continue;
+    }
+    ++localized;
+    EXPECT_EQ(result.pose_source, landfall::PoseSource::kVision);
+    EXPECT_GT(result.lidar.place_keyframes, 0);
+    EXPECT_TRUE(result.lidar.agrees);
+    ASSERT_GE(result.best, 0);
+    EXPECT_GE(result.hypotheses[static_cast<std::size_t>(result.best)].sanity.num_inliers, 40);
+    EXPECT_LT(landfall::translationDistance(*result.pose, path[k]), 0.05) << k;
+  }
+  RecordProperty("localized", localized);
+  EXPECT_GE(localized, queries * 3 / 4);
+}
+
+TEST_F(LocalizerTest, BackgroundChecksSearchOnlyWhereTheScanDoesntFitTheLocalization)
+{
+  // The kidnap watchdog's checks carry the localization's pose: where the scan fits it, the search
+  // over the map is left out; 3 m off (a kidnap), it runs.
+  const auto map = landfall::LocalizationMap::load(*db_path_);
+  landfall::Localizer on(map, lidarFirst(landfall::LidarFirstMode::kStandalone));
+  const Pose2 truth{6.0, 0.1, 0.02};
+  auto frame = query(*world_, truth, 1500);
+  frame.features = thin(*frame.features, 0);
+  frame.localization = landfall::LocalizationPrior{truth, 1.0, 20.0};
+  const auto fits = on.localize(frame);
+  EXPECT_FALSE(fits.lidar.searched);
+  EXPECT_FALSE(fits.lidar.skipped.empty());
+  frame.localization->pose = landfall::compose(truth, Pose2{3.0, 0.0, 0.0});
+  const auto kidnapped = on.localize(frame);
+  EXPECT_TRUE(kidnapped.lidar.searched);
+  if (kidnapped.pose) {
+    EXPECT_EQ(kidnapped.pose_source, landfall::PoseSource::kLidar);
+    EXPECT_LT(landfall::translationDistance(*kidnapped.pose, truth), 0.05);
+  }
+}
+
 TEST_F(LocalizerTest, RejectsAnEmptyImage)
 {
   landfall::Localizer localizer(landfall::LocalizationMap::load(*db_path_), {});
@@ -816,6 +977,32 @@ TEST_F(DuplicatedRoomTest, FewInliersAreRefusedWhereTheScanFitsTwoPlaces)
   }
   RecordProperty("measured", measured);
   EXPECT_EQ(published, 0);
+}
+
+TEST_F(DuplicatedRoomTest, TheScanAloneIsNeverWrong)
+{
+  // Two rooms alike, frames that see no feature of the map: wherever the scan alone gives a pose,
+  // it is the right room's (the obstacle block is only in the first room's grid).
+  landfall::LocalizerParams params;
+  params.lidar_first = landfall::LidarFirstMode::kStandalone;
+  landfall::Localizer on(landfall::LocalizationMap::load(*db_path_), params);
+  const auto path = landfall::test::loopBothWays(0, 0, 10, 6, 1.0);
+  int published = 0;
+  int wrong = 0;
+  for (std::size_t k = 0; k < path.size(); k += 4) {
+    for (const double offset : {0.0, 20.0}) {
+      const Pose2 truth = landfall::compose({offset, 0.0, 0.0}, path[k]);
+      auto frame = query(*world_, truth, 1400 + static_cast<int>(k));
+      frame.features = thin(*frame.features, 0);
+      const auto result = on.localize(frame);
+      if (result.pose && !result.ambiguity.ambiguous) {
+        ++published;
+        wrong += landfall::translationDistance(*result.pose, truth) > 0.25 ? 1 : 0;
+      }
+    }
+  }
+  RecordProperty("published", published);
+  EXPECT_EQ(wrong, 0);
 }
 
 }  // namespace

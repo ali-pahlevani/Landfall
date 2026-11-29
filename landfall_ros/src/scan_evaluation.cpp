@@ -25,8 +25,11 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "landfall/eval/trajectory.hpp"
 #include "landfall/grid/likelihood_field.hpp"
+#include "landfall/grid/scan_matcher.hpp"
+#include "landfall/query/localizer.hpp"
 #include "landfall/ros/bag_reader.hpp"
 #include "landfall/ros/conversions.hpp"
+#include "landfall/util/thread_pool.hpp"
 #include "rclcpp/serialization.hpp"
 #include "rclcpp/serialized_message.hpp"
 #include "rosbag2_cpp/reader.hpp"
@@ -146,6 +149,7 @@ ScanEvaluation evaluateScanCheck(
   }
   const auto field = std::make_shared<const LikelihoodField>(grid);
   const ScanVerifier verifier(field, options.params);
+  ThreadPool pool(options.lidar_first ? 0 : 1);
   std::vector<ScanVerifier> sweep_verifiers;
   std::vector<ScanCheckParams> sweep_params;
   ScanEvaluation e;
@@ -181,6 +185,15 @@ ScanEvaluation evaluateScanCheck(
     }
     if (!world) {
       ++e.skipped;
+      continue;
+    }
+    // A teleport (the kidnap runner's set_pose): the truth jumps, and a scan taken across the jump
+    // gets a pose interpolated between two places, where the robot never was.
+    constexpr int64_t kJumpWindowNs = 50'000'000;
+    const auto before = truth.at(stamp - kJumpWindowNs, max_gap);
+    const auto after = truth.at(stamp + kJumpWindowNs, max_gap);
+    if (before && after && translationDistance(*before, *after) > 0.3) {
+      ++e.skipped_jumps;
       continue;
     }
     planar.ranges = scan.ranges;
@@ -229,6 +242,33 @@ ScanEvaluation evaluateScanCheck(
           e.sweep[s].symmetric_accepted +=
             passing(candidates, sweep_params[s], beams) != nullptr ? 1U : 0U;
         }
+      }
+    }
+    if (options.lidar_first) {
+      ++e.lidar_first_searched;
+      const ScanAlternative best = verifier.bestPlace(projected, &pool);
+      const ScanCheckResult checked =
+        best.found ? verifier.verify(projected, best.pose) : ScanCheckResult{};
+      if (!best.found) {
+        ++e.lidar_first_failures["no place"];
+      } else if (!checked.passed) {
+        ++e.lidar_first_failures[reasonKind(checked.reason)];
+      } else {
+        LidarFirstSample sample;
+        const ScanAlternative other = verifier.bestAlternative(projected, checked.best_pose, &pool);
+        if (other.found) {
+          sample.gap = scanFit(checked.score) - scanFit(other.score);
+        }
+        ScanUniqueness uniqueness;
+        const ScanMatchParams window;
+        const ScanMatch match = matchScan(*field, projected.endpoints, checked.best_pose, window);
+        findScanTwin(match, checked.best_pose, window, uniqueness);
+        sample.twin = uniqueness.twin;
+        const Pose2 & found = match.valid ? match.pose : checked.best_pose;
+        sample.error_m = translationDistance(found, pose);
+        sample.error_deg = rotationDistance(found, pose) * 180.0 / M_PI;
+        sample.right = sample.error_m <= 0.5 && sample.error_deg <= 10.0;
+        e.lidar_first.push_back(sample);
       }
     }
     const ScanScore at_truth = verifier.score(projected, pose, true);

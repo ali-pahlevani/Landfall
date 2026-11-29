@@ -16,13 +16,15 @@
 // scan is checked at its true pose (it must pass) and at wrong poses 0.5 to 5 m away (they must
 // fail), the M4 acceptance test. With --symmetry, also at its true pose turned by ANGLE about the
 // map point (CX, CY), for a building that looks alike that way (the depot: 180 degrees about its
-// centre; M7); --sweep tells what other min_hit_ratio / max_violation_ratio pairs would accept.
+// centre; M7); --sweep tells what other min_hit_ratio / max_violation_ratio pairs would accept;
+// --lidar-first searches every scan's best place over the whole map (LiDAR first, plan §15) and
+// counts the right and wrong poses the scan alone would give at each lidar_first.alone_margin.
 //
 //   evaluate_scan_check --bag BAG --map MAP.yaml [--world-to-map X Y YAW_DEG] [--every N]
 //                       [--wrong N] [--seed S] [--scan-topic /scan] [--gt-topic T]
 //                       [--base base_footprint] [--set scan_check.NAME=VALUE]...
 //                       [--symmetry CX CY ANGLE_DEG [--symmetry-search RADIUS ANGLE_DEG]]
-//                       [--sweep MIN_HIT MAX_VIOLATION]... [--alternatives]
+//                       [--sweep MIN_HIT MAX_VIOLATION]... [--alternatives] [--lidar-first]
 
 #include <algorithm>
 #include <cmath>
@@ -104,6 +106,8 @@ int main(int argc, char ** argv)
         options.symmetry_search_angle_deg = std::stod(next());
       } else if (a == "--alternatives") {
         options.alternatives = true;
+      } else if (a == "--lidar-first") {
+        options.lidar_first = true;
       } else if (a == "--sweep") {
         const double hit = std::stod(next());
         options.sweep.emplace_back(hit, std::stod(next()));
@@ -128,7 +132,8 @@ int main(int argc, char ** argv)
       << "\nusage: evaluate_scan_check --bag BAG --map MAP.yaml [--world-to-map X Y YAW_DEG] "
          "[--every N] [--wrong N] [--seed S] [--scan-topic T] [--gt-topic T] [--base F] "
          "[--set scan_check.NAME=VALUE]... [--symmetry CX CY ANGLE_DEG] "
-         "[--symmetry-search RADIUS ANGLE_DEG] [--sweep MIN_HIT MAX_VIOLATION]...\n";
+         "[--symmetry-search RADIUS ANGLE_DEG] [--sweep MIN_HIT MAX_VIOLATION]... "
+         "[--alternatives] [--lidar-first]\n";
     return 2;
   }
 
@@ -136,8 +141,8 @@ int main(int argc, char ** argv)
     const auto map = landfall::loadMap(map_yaml, landfall::MapServerSemantics::kJazzy);
     const auto e = landfall::ros::evaluateScanCheck(bag, map.grid, options);
     std::printf(
-      "scan check on %zu scans (%zu without ground truth or TF skipped)\n", e.true_checks,
-      e.skipped);
+      "scan check on %zu scans (%zu without ground truth or TF skipped, %zu next to a teleport)\n",
+      e.true_checks, e.skipped, e.skipped_jumps);
     std::printf(
       "  true poses accepted: %zu of %zu (%.1f %%)\n", e.true_accepted, e.true_checks,
       e.true_checks > 0
@@ -187,6 +192,57 @@ int main(int argc, char ** argv)
     };
     gains("the true pose", e.true_alternative_gains);
     gains("accepted symmetric poses", e.symmetric_alternative_gains);
+    if (options.lidar_first) {
+      // LiDAR first (plan §15): what the scan alone would give at each lidar_first.alone_margin.
+      std::size_t right = 0;
+      std::vector<double> right_errors;
+      double widest_wrong_gap = -1.0;
+      for (const auto & sample : e.lidar_first) {
+        if (sample.right) {
+          ++right;
+          right_errors.push_back(100.0 * sample.error_m);
+        } else if (!sample.twin) {
+          widest_wrong_gap = std::max(widest_wrong_gap, sample.gap);
+        }
+      }
+      std::printf(
+        "  LiDAR first: %zu scans searched; the best place over the map passes the scan check at "
+        "%zu (%zu the true place, %zu another)\n",
+        e.lidar_first_searched, e.lidar_first.size(), right, e.lidar_first.size() - right);
+      for (const auto & [reason, count] : e.lidar_first_failures) {
+        std::printf("    best place fails the scan check %zu: %s\n", count, reason.c_str());
+      }
+      std::sort(right_errors.begin(), right_errors.end());
+      if (!right_errors.empty()) {
+        std::printf(
+          "    at the true place: error median %.1f cm, p95 %.1f cm, max %.1f cm\n",
+          percentile(right_errors, 0.5), percentile(right_errors, 0.95), right_errors.back());
+      }
+      if (widest_wrong_gap >= 0.0) {
+        std::printf("    another place without a twin: widest gap %.3f\n", widest_wrong_gap);
+      }
+      std::printf(
+        "    the scan alone (no twin) at a margin: right / wrong of %zu scans; the right ones' "
+        "error (median, p95, max)\n",
+        e.lidar_first_searched);
+      for (const double margin : {0.0, 0.02, 0.05, 0.08, 0.10, 0.15, 0.20, 0.30}) {
+        std::size_t accepted_wrong = 0;
+        std::vector<double> errors;
+        for (const auto & sample : e.lidar_first) {
+          if (!sample.twin && sample.gap >= margin) {
+            if (sample.right) {
+              errors.push_back(100.0 * sample.error_m);
+            } else {
+              ++accepted_wrong;
+            }
+          }
+        }
+        std::sort(errors.begin(), errors.end());
+        std::printf(
+          "      %.2f: %zu / %zu (%.1f, %.1f, %.1f cm)\n", margin, errors.size(), accepted_wrong,
+          percentile(errors, 0.5), percentile(errors, 0.95), errors.empty() ? 0.0 : errors.back());
+      }
+    }
     if (!e.sweep.empty()) {
       std::printf("  min_hit_ratio max_violation_ratio: true / wrong / symmetric accepted\n");
       for (const auto & p : e.sweep) {

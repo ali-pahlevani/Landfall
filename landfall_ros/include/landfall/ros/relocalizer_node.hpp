@@ -345,6 +345,12 @@ private:
   std::shared_ptr<bond::Bond> bond_;
 };
 
+/// The kidnap watchdog's relocalization made of a check the one before it confirmed: the check's
+/// result, published, with trigger `watchdog` whichever check it was (the watchdog's own or the
+/// extrinsics monitor's, whose checks count too).
+landfall_msgs::msg::RelocalizationResult confirmedCheckResult(
+  landfall_msgs::msg::RelocalizationResult check);
+
 }  // namespace landfall::ros
 
 #endif  // LANDFALL_ROS_RELOCALIZER_NODE_HPP_

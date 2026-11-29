@@ -57,6 +57,20 @@ struct ScanEvaluationOptions
   /// Also search the scan's best fit elsewhere (ScanVerifier::bestAlternative), at the true pose
   /// and at every symmetric pose that passes: how much better it fits than each.
   bool alternatives = false;
+  /// Also search where in the whole map each scan fits best (LiDAR first, plan §15): whether that
+  /// place passes the scan check, is the true one, how much better it fits than every other place
+  /// and whether a twin lies within 1 m.
+  bool lidar_first = false;
+};
+
+/// LiDAR first: one scan's best place over the map, where it passed the scan check.
+struct LidarFirstSample
+{
+  double gap = 1.0;      ///< its scanFit less the best other place's (beyond 1 m or 30 degrees)
+  double error_m = 0.0;  ///< from the true pose
+  double error_deg = 0.0;
+  bool twin = false;   ///< a place within 1 m fits almost as well (ScanUniqueness)
+  bool right = false;  ///< within 0.5 m and 10 degrees of the truth
 };
 
 /// What one threshold pair of a sweep accepts.
@@ -81,7 +95,8 @@ struct ScanEvaluation
 {
   std::size_t true_checks = 0;
   std::size_t true_accepted = 0;
-  std::size_t skipped = 0;                             ///< scans without ground truth or TF
+  std::size_t skipped = 0;        ///< scans without ground truth or TF
+  std::size_t skipped_jumps = 0;  ///< scans within 50 ms of a jump of the truth (a teleport)
   std::map<std::string, std::size_t> true_rejections;  ///< by reason (numbers left out)
   std::vector<double> true_hit_ratios;
   std::vector<double> true_violation_ratios;
@@ -99,6 +114,11 @@ struct ScanEvaluation
   /// accepted symmetric pose (there the true pose is an alternative).
   std::vector<double> true_alternative_gains;
   std::vector<double> symmetric_alternative_gains;
+  /// LiDAR first: the scans searched, why their best place failed the scan check (by reason), and
+  /// one sample per best place that passed.
+  std::size_t lidar_first_searched = 0;
+  std::map<std::string, std::size_t> lidar_first_failures;
+  std::vector<LidarFirstSample> lidar_first;
 };
 
 /// The LiDAR scan check of every scan in a recording with ground truth (plan §11, M4): at the true

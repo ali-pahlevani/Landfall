@@ -671,6 +671,14 @@ void setQueryParameter(QuerySettings & q, const std::string & assignment)
     l.scan.unique_margin = number();
   } else if (name == "scan_check.max_twin_support") {
     l.scan.max_twin_support = number();
+  } else if (name == "lidar_first.mode") {
+    const auto mode = landfall::parseLidarFirstMode(value);
+    if (!mode) {
+      throw UsageError("--set lidar_first.mode: disabled, confirm or standalone");
+    }
+    l.lidar_first = *mode;
+  } else if (name == "lidar_first.alone_margin") {
+    l.lidar_alone_margin = number();
   } else if (name == "imu.max_age") {
     q.gravity.max_age = number();
   } else if (name == "imu.max_angular_rate") {
@@ -704,6 +712,7 @@ struct ReplayedRequest
   std::vector<landfall::FrameResult> valid_frames;
   landfall::FrameResult last_frame;
   landfall::EarlyStop early_stop;
+  double lidar_seconds = 0.0;  ///< the scan's searches over the map (lidar_first.mode)
   bool stopped_early = false;
 };
 
@@ -770,7 +779,8 @@ int query(const std::vector<std::string> & argv)
          "best_x,best_y,best_yaw,best_score,"
          "runner_up_x,runner_up_y,runner_up_yaw,runner_up_score,message,rejection,"
          "alternative_gap,twin_distance,twin_nats,twin_support,unique,"
-         "cov_xx,cov_xy,cov_xyaw,cov_yy,cov_yyaw,cov_yawyaw,noise_px,closeness,stopped_early\n";
+         "cov_xx,cov_xy,cov_xyaw,cov_yy,cov_yyaw,cov_yawyaw,noise_px,closeness,stopped_early,"
+         "pose_source,lidar_gap,lidar_seconds\n";
 
   std::map<std::string, int> statuses;
   std::vector<double> frame_seconds;
@@ -866,8 +876,28 @@ int query(const std::vector<std::string> & argv)
     }
     // How close the request's best frame came to a pose (1: one had a pose), and whether it ended
     // early.
-    csv << "," << fixed(r.early_stop.bestCloseness(), 3) << "," << (r.stopped_early ? 1 : 0)
-        << "\n";
+    csv << "," << fixed(r.early_stop.bestCloseness(), 3) << "," << (r.stopped_early ? 1 : 0);
+    // Where the pose came from (LiDAR first, plan §15): vision, lidar (every frame the scan
+    // alone), mixed, or both (vision, at the scan's best place in every frame); the last frame's
+    // scan gap at its best place when the scan alone was considered; the seconds the search took
+    // over the request.
+    std::string source;
+    if (decision.pose && !r.valid_frames.empty()) {
+      std::size_t from_scan = 0;
+      std::size_t agreeing = 0;
+      for (const auto & f : r.valid_frames) {
+        from_scan += f.pose_source == landfall::PoseSource::kLidar ? 1 : 0;
+        agreeing += f.pose_source == landfall::PoseSource::kVision && f.lidar.agrees ? 1 : 0;
+      }
+      source = from_scan == r.valid_frames.size()  ? "lidar"
+               : from_scan > 0                     ? "mixed"
+               : agreeing == r.valid_frames.size() ? "both"
+                                                   : "vision";
+    }
+    const landfall::LidarResult & lidar = r.last_frame.lidar;
+    csv << "," << source << ","
+        << (lidar.uniqueness.measured ? fixed(lidar.uniqueness.alternative_gap, 3) : std::string())
+        << "," << fixed(r.lidar_seconds, 3) << "\n";
   };
 
   const auto counts = landfall::ros::queryBagImages(
@@ -888,6 +918,7 @@ int query(const std::vector<std::string> & argv)
       }
       const bool stop_early = current->early_stop.add(
         landfall::toPose3(odom_T_base) * frame.T_base_cam, frame.image, result.closeness);
+      current->lidar_seconds += result.timings.lidar_s;
       landfall::FrameOutcome outcome;
       outcome.deepest_stage = result.deepest_stage;
       outcome.ambiguous = result.ambiguity.ambiguous;

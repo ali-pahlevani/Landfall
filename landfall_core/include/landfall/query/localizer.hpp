@@ -47,6 +47,26 @@ enum class ScanCheckMode : uint8_t {
 /// Parses "required", "optional" or "disabled".
 std::optional<ScanCheckMode> parseScanCheckMode(const std::string & name);
 
+/// `lidar_first.mode` (plan §15, 1.1): whether each frame's scan is first searched over the whole
+/// map. The place where it fits best goes to vision with the places retrieval found (`confirm`);
+/// with `standalone`, a pose the scan alone tells apart also stands without vision. (Not "on" and
+/// "off": ROS parameter files read those as booleans.)
+enum class LidarFirstMode : uint8_t {
+  kDisabled,    ///< 1.0: vision proposes, the LiDAR verifies
+  kConfirm,     ///< the scan's best place is also a place for vision
+  kStandalone,  ///< and a pose the scan tells apart stands by itself
+};
+
+/// Parses "disabled", "confirm" or "standalone".
+std::optional<LidarFirstMode> parseLidarFirstMode(const std::string & name);
+const char * toString(LidarFirstMode mode);
+
+/// Where a frame's pose comes from.
+enum class PoseSource : uint8_t {
+  kVision,  ///< a place vision solved (also one the scan proposed)
+  kLidar,   ///< the scan alone (lidar_first.mode standalone)
+};
+
 struct LocalizerParams
 {
   int top_k = 10;  ///< keyframes retrieved per frame
@@ -84,6 +104,11 @@ struct LocalizerParams
   double map_std_xy = 0.025;     ///< m
   double map_std_yaw_deg = 0.2;  ///< deg
   int threads = 0;               ///< places solved in parallel; 0: hardware concurrency
+  LidarFirstMode lidar_first = LidarFirstMode::kDisabled;
+  /// lidar_first.mode standalone: a pose stands on the scan alone when it passes the scan check,
+  /// every other place (beyond 1 m or 30 degrees) fits at least this much worse (scanFit) and no
+  /// place within 1 m almost as well (a twin, as ScanUniqueness).
+  double lidar_alone_margin = 0.10;
 };
 
 /// One query image with what the robot knew at its stamp.
@@ -183,8 +208,30 @@ struct FrameTimings
 {
   double features_s = 0.0;
   double retrieval_s = 0.0;
+  double lidar_s = 0.0;  ///< the scan's search over the map (lidar_first.mode)
   double solve_s = 0.0;  ///< matching, PnP and checks of every place
   double total_s = 0.0;
+};
+
+/// What the scan found by itself (lidar_first.mode confirm or standalone).
+struct LidarResult
+{
+  Pose2 pose;             ///< the best place's pose (the scan check's best within its window)
+  ScanCheckResult check;  ///< at that place
+  /// lidar_first.mode standalone, when vision gave no pose: what the scan tells apart at its best
+  /// place.
+  ScanUniqueness uniqueness;
+  /// Why the search didn't run: a background check whose localization the scan fits.
+  std::string skipped;
+  /// Why the scan's place gave no pose: vision found the frame ambiguous, or (standalone) why the
+  /// scan alone didn't stand.
+  std::string rejection;
+  int place_keyframes = 0;       ///< keyframes near the best place given to vision as a place
+  bool searched = false;         ///< the search over the map ran
+  bool found = false;            ///< it found a best place; `check` holds its scan check
+  bool place_retrieved = false;  ///< no place given: retrieval already found that place
+  bool agrees = false;           ///< the frame's pose came from vision, at the scan's best place
+  bool accepted = false;         ///< the frame's pose is the scan's alone
 };
 
 struct FrameResult
@@ -214,12 +261,15 @@ struct FrameResult
   /// The search for other places the scan fits was skipped: a pose with at least
   /// sanity.min_inliers inliers that the localization prior confirms.
   bool alternatives_skipped = false;
+  PoseSource pose_source = PoseSource::kVision;  ///< of `pose`, when set
   int best = -1;  ///< index of the winning hypothesis, -1 without a valid one
   /// How close the frame came to a pose (V63): the best of its hypotheses' closeness, 1 when it has
   /// a pose (or is ambiguous: places passed every check), 0 without any place. A weak winner the
   /// scan doesn't tell apart counts by the better of its inliers against sanity.min_inliers and its
   /// scan gap against scan_check.unique_margin (0 for a twin, or when the scan isn't checked).
+  /// With lidar_first.mode standalone, also the scan's own gap against lidar_first.alone_margin.
   double closeness = 0.0;
+  LidarResult lidar;
   FrameTimings timings;
 };
 
@@ -270,6 +320,12 @@ private:
     std::vector<int64_t> keyframe_ids;
   };
   std::vector<Place> groupPlaces(const std::vector<RetrievalCandidate> & retrieved) const;
+  /// The keyframes whose cameras saw what a camera at `T_map_cam` sees: within the place limits
+  /// (place_max_distance, place_max_angle_deg), the nearest 10.
+  Place placeNear(const Pose3 & T_map_cam) const;
+  /// The scan's own pose (lidar_first.mode standalone): taken when no visual pose stands and the scan
+  /// tells its best place apart by lidar_first.alone_margin.
+  void standOnScan(const ProjectedScan & scan, FrameResult & result);
   /// `scan` is the projected scan when the scan check applies, nullptr without one.
   Hypothesis solvePlace(
     const Place & place, const QueryFrame & frame, const Features & features, bool check_scan,

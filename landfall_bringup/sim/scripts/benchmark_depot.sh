@@ -18,6 +18,10 @@
 #
 # SITE=warehouse runs it in the TurtleBot 4 warehouse instead (nominal only; scenarios/warehouse.yaml,
 # nav2_bringup's warehouse map; its shelves are non-commercial models: local results only).
+# SITE=corridor and SITE=twin_hall run it in the worlds where the LiDAR alone can't tell places
+# apart (sim/worlds/<site>.sdf and sim/maps/<site>.yaml, from landfall_tools/sim/make_worlds.py).
+# LIDAR_FIRST=1 runs the relocalizer with lidar_first.mode standalone (the *_lidar_first.yaml
+# parameter files), docs/PLAN.md §15.
 set -euo pipefail
 # Job control: background jobs keep the default SIGINT handling (see record_depot.sh).
 set -m
@@ -32,6 +36,9 @@ share="$(ros2 pkg prefix landfall_bringup)/share/landfall_bringup"
 site="${SITE:-depot}"
 scenario="$(ros2 pkg prefix landfall_benchmark)/share/landfall_benchmark/scenarios/${site}.yaml"
 map="$(ros2 pkg prefix nav2_bringup)/share/nav2_bringup/maps/${site}.yaml"
+if [[ "${site}" == corridor || "${site}" == twin_hall ]]; then
+  map="${share}/sim/maps/${site}.yaml"
+fi
 world=""
 case "${site}:${condition}" in
   depot:nominal) ;;
@@ -43,14 +50,27 @@ case "${site}:${condition}" in
     # Its map frame is Gazebo's; the robot spawns in the hall (scenarios/warehouse.yaml: home).
     export X_POSE="${X_POSE:--3.0}" Y_POSE="${Y_POSE:-2.0}" YAW="${YAW:-0.0}"
     ;;
+  corridor:nominal)
+    world="${share}/sim/worlds/corridor.sdf"
+    # Map frame = Gazebo's; the robot spawns near the west end (scenarios/corridor.yaml: home).
+    export X_POSE="${X_POSE:--21.0}" Y_POSE="${Y_POSE:-0.0}" YAW="${YAW:-0.0}"
+    ;;
+  twin_hall:nominal)
+    world="${share}/sim/worlds/twin_hall.sdf"
+    export X_POSE="${X_POSE:--8.0}" Y_POSE="${Y_POSE:--1.5}" YAW="${YAW:-0.0}"
+    ;;
   *)
     echo "unknown site and condition: ${site} ${condition}" >&2
     exit 1
     ;;
 esac
-relocalizer_params="${share}/sim/params/relocalizer_depot_sim.yaml"
+variant=""
+if [[ "${LIDAR_FIRST:-0}" == 1 ]]; then
+  variant="_lidar_first"
+fi
+relocalizer_params="${share}/sim/params/relocalizer_depot_sim${variant}.yaml"
 if [[ "${method}" == watchdog ]]; then
-  relocalizer_params="${share}/sim/params/relocalizer_depot_watchdog.yaml"
+  relocalizer_params="${share}/sim/params/relocalizer_depot_watchdog${variant}.yaml"
 fi
 mkdir -p "$(dirname "${out}")"
 log="${out%.csv}_${condition}_${method}.log"

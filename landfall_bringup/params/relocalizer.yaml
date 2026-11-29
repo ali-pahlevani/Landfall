@@ -18,6 +18,10 @@
       topic: scan              # the LaserScan AMCL uses
     scan_check:
       mode: required           # every pose is checked against the scan before it is published
+    lidar_first:
+      mode: disabled           # 1.0's order; confirm: the scan's best place over the map is a place
+                               # for vision too; standalone: and the scan alone gives the pose
+                               # where it fits no other place (docs/relocalization.md)
     imu:
       topic: imu               # optional: orientation gives gravity on ramps
     gravity:

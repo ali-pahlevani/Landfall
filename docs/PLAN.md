@@ -1,6 +1,6 @@
 # Landfall — Implementation Plan (1.0, and the roadmap after it)
 
-Date: 2026-10-29 · Repo: `github.com/ali-pahlevani/Landfall` (public, 1 commit) · Status: APPROVED (rev 3), revised (rev 4: V1–V13; rev 5: V14–V22; rev 6: V23–V29; rev 7: V30–V37; rev 8: V38–V45; rev 9: V46–V51; rev 10: V52–V71); 1.0.0 released 2026-11-18; rev 11 (2026-11-18): the roadmap after 1.0 (§15, D15–D16); rev 12 (2026-11-19): 1.1 (V72–V73); 1.1.0 released 2026-11-28
+Date: 2026-10-29 · Repo: `github.com/ali-pahlevani/Landfall` (public, 1 commit) · Status: APPROVED (rev 3), revised (rev 4: V1–V13; rev 5: V14–V22; rev 6: V23–V29; rev 7: V30–V37; rev 8: V38–V45; rev 9: V46–V51; rev 10: V52–V71); 1.0.0 released 2026-11-18; rev 11 (2026-11-18): the roadmap after 1.0 (§15, D15–D16); rev 12 (2026-11-19): 1.1 (V72–V73); 1.1.0 released 2026-11-29
 
 **Review decisions folded into this revision (2026-10-29):**
 

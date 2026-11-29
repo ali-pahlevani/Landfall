@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-11-28
+## [1.1.0] - 2026-11-29
 
 LiDAR first, off by default: with `lidar_first.mode` `disabled` the relocalizer does what 1.0.0
 does. No frozen interface changed; the new parameters, CLI options and result columns are
